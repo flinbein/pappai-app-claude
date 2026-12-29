@@ -1,6 +1,6 @@
 // claude.terminal with the real program, on a real terminal, in the sandbox of a lease.
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { ALL, terminal } from './claude-person.ts';
 import { PKGS, SECRETS, sleep, test, until, world } from './claude-world.ts';
@@ -100,6 +100,18 @@ test('what a person chooses in the window stays with the session', async t => {
   assert.ok(!JSON.stringify(w.provider.requests.at(-1).messages).includes('in the branch'));
   await c.run(branch.session, 'three');
   assert.match(JSON.stringify(w.provider.requests.at(-1).messages), /in the branch/);
+});
+
+test('a window does not ask about trust in the folder of a repository', async t => {
+  const w = await world(t, PLAIN), main = await w.main(), c = await w.caller('c', main, NET);
+  mkdirSync(join(c.project, '.git')); mkdirSync(join(c.project, 'sub'));
+  for (const cwd of [c.project, join(c.project, 'sub')]) {
+    const x = terminal(t, c, main, {lend: ALL});
+    await x.see('New session');
+    await x.start(cwd);
+    await x.send('sh echo asked-nothing'); await x.see('● got:');
+    await x.quit(); x.type('\x03'); await x.end();
+  }
 });
 
 test('a window does not show the sign-in, and nothing of the lender changes the program', async t => {

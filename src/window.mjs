@@ -59,10 +59,10 @@ export function moveTranscript(path, folder) {
 export function clearWindows(place) { rmSync(place, {recursive: true, force: true}); }
 
 /**
- * @param {{session: string, resume: boolean, folder: string, place: string, settings: object, instructions: string, network: boolean, servers: object[], launch(of: {args: string[], window: string}): object}} options
+ * @param {{session: string, resume: boolean, folder: string, cwd: string, place: string, settings: object, instructions: string, network: boolean, servers: object[], launch(of: {args: string[], window: string}): object}} options
  *   folder: of the session; place: where the files of windows are; servers: of openServers
  */
-export async function openWindow({session, resume, folder, place, settings, instructions, network, servers, launch}) {
+export async function openWindow({session, resume, folder, cwd, place, settings, instructions, network, servers, launch}) {
   mkdirSync(place, {recursive: true, mode: 0o700});
   const dir = mkdtempSync(join(place, 'w'));
   let mcp;
@@ -73,9 +73,11 @@ export async function openWindow({session, resume, folder, place, settings, inst
     writeJson(join(dir, 'mcp.json'), {mcpServers: Object.fromEntries(mcp.servers.map(({name, socket}) => [name, {type: 'stdio', command: process.execPath, args: [`${TOOLS}/pipe.mjs`, `${WINDOW}/${socket}`]}]))});
     writeFileSync(join(dir, 'instructions.md'), instructions);
     forgetChoices(folder);
-    // Without these the program begins with questions about its colours and about trust in the folder.
-    const state = readJson(join(folder, '.claude.json'));
-    writeJson(join(folder, '.claude.json'), {...state, hasCompletedOnboarding: true, projects: {...state.projects, '/': {...state.projects?.['/'], hasTrustDialogAccepted: true}}});
+    // Without these the program begins with questions about its colours and about trust in the folder. In a repository
+    // it wants the trust of the root of that repository, and that of / does not count.
+    const state = readJson(join(folder, '.claude.json')), trusted = {};
+    for (let at = cwd; ; at = dirname(at)) { trusted[at] = {...state.projects?.[at], hasTrustDialogAccepted: true}; if (at === dirname(at)) break; }
+    writeJson(join(folder, '.claude.json'), {...state, hasCompletedOnboarding: true, projects: {...state.projects, ...trusted}});
     const args = [resume ? '--resume' : '--session-id', session, ...(settings.model ? ['--model', settings.model] : []), ...(settings.effort ? ['--effort', settings.effort] : []),
       '--settings', `${WINDOW}/settings.json`, '--managed-settings', POLICY, '--setting-sources', 'user', '--strict-mcp-config', '--mcp-config', `${WINDOW}/mcp.json`, '--permission-mode', 'dontAsk',
       ...(instructions ? ['--append-system-prompt-file', `${WINDOW}/instructions.md`] : [])];

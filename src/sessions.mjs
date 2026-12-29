@@ -290,7 +290,7 @@ export class Sessions {
         const ended = Promise.withResolvers();
         let opened;
         try {
-          opened = await openWindow({session, resume: this.transcript(session) !== null, folder, place: this.#o.windows, settings, network, servers: link.servers,
+          opened = await openWindow({session, resume: this.transcript(session) !== null, folder, cwd: settings.cwd ?? '/tmp', place: this.#o.windows, settings, network, servers: link.servers,
             instructions: this.#instructions({settings, access, lease, project}), launch: of => this.#o.launch({lease, session, folder, cwd: settings.cwd ?? '/tmp', network, ...of})});
           this.#running();
         } catch (e) { opened?.clear(); link.close(); throw e; }
