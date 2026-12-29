@@ -6,7 +6,7 @@ WORKDIR /workspace/pkgs
 RUN npm init -y >/dev/null && npm i --no-audit --no-fund --silent @anthropic-ai/claude-agent-sdk@0.3.358 @xterm/headless@6.0.0
 COPY kit.tgz tui.tgz claude.tgz ./
 RUN npm pkg set 'overrides[@flinbein/pappai-agent-kit]=file:kit.tgz' 'overrides[@flinbein/pappai-tui]=file:tui.tgz' && npm i --ignore-scripts --no-audit --no-fund --silent ./kit.tgz ./tui.tgz ./claude.tgz
-COPY provider.mjs ./tests/
+COPY provider.mjs fake-mcp.mjs ./tests/
 RUN openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=model.test -addext subjectAltName=DNS:model.test,IP:127.0.0.1 -keyout tests/key.pem -out tests/cert.pem 2>/dev/null
 COPY linux/holder.mjs ./tests/
 COPY linux/*.test.mjs linux/world.mjs /tmp/linux/

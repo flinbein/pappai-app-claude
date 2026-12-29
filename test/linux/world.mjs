@@ -41,20 +41,34 @@ export async function world(t, {answer, plain = false} = {}) {
   const must = r => { assert.ok(r && !r.error, JSON.stringify(r?.error ?? 'no answer')); return r.result; };
 
   const own = async (node, method, input = {}) => must(await w.owner.call(node, method, input));
-  /** The APP of the package with an account of its own. */
-  const main = async (name = 'main') => {
+  /** The APP of the package, set up and started. signedIn: with a sign-in of its own. */
+  const claude = async (name, permissions, {signedIn = false} = {}) => {
     mkdirSync(join(dir, name));
-    const id = w.ctx.tree.create('~', 'app', {name, permissions: [{network: true}, {node: '.', events: ['agent.status.changed', 'account.**']}, {node: true, lease: true}], files: {open: [], keys: {code: key('/pkgs', 'R'), home: key(`/data/${basename(dir)}/${name}`, 'RW')}},
+    const id = w.ctx.tree.create('~', 'app', {name, permissions, files: {open: [], keys: {code: key('/pkgs', 'R'), home: key(`/data/${basename(dir)}/${name}`, 'RW')}},
       env: {vars: {HOME: [{$key: 'home'}], ANTHROPIC_BASE_URL: provider.url}}}).id;
     apps.push(id);
-    const login = join(dir, name, '.pappai-claude', id, 'claude');
-    mkdirSync(login, {recursive: true});
-    writeFileSync(join(login, '.credentials.json'), CREDENTIALS(), {mode: 0o600});
+    if (signedIn) {
+      const login = join(dir, name, '.pappai-claude', id, 'claude');
+      mkdirSync(login, {recursive: true});
+      writeFileSync(join(login, '.credentials.json'), CREDENTIALS(), {mode: 0o600});
+    }
     const setup = await new Promise(resolve => execFile('pappai', ['setup', id, '--', 'node', `${PKGS}/node_modules/@flinbein/pappai-app-claude/bin/setup.mjs`], (e, out, err) => resolve({code: e ? e.code : 0, err})));
     assert.equal(setup.code, 0, setup.err);
     await own(id, '$.lifecycle.start');
+    return id;
+  };
+  /** The APP with an account of its own. */
+  const main = async (name = 'main') => {
+    const id = await claude(name, [{network: true}, {node: '.', events: ['agent.status.changed', 'account.**']}, {node: true, lease: true}], {signedIn: true});
     await own(id, 'agent.config.set', {config: {account: 'self', defaults: {model: 'claude-haiku-5-5'}}});
     return id;
+  };
+  /** An APP without a network and a sign-in that uses the account of mainId. */
+  const profile = async (name, mainId, {permissions = [], ...config} = {}) => {
+    const id = await claude(name, [{node: mainId, lease: true}, ...permissions]);
+    const {id: lease} = await own(`${mainId}/+`, '$.new.lease', {name, to: [id], rpc: [{node: mainId, methods: 'account.**', events: ['agent.status.changed', 'account.**']}]});
+    const {warnings} = await own(id, 'agent.config.set', {config: {account: {lease}, defaults: {model: 'claude-haiku-5-5'}, ...config}});
+    return {id, lease, warnings};
   };
   const holder = async () => {
     const home = join(dir, 'holder');
@@ -78,16 +92,16 @@ export async function world(t, {answer, plain = false} = {}) {
     const input = (prompts, session = randomUUID()) => ({session, prompts, network: false, cwd: '/tmp', home: join(home, 'sessions', session), login: join(home, 'login'), port: provider.port, model: `https://model.test:${provider.port}`, pappai: true});
     return {id, home, turns, input};
   };
-  const caller = async (name, app, {network = false} = {}) => {
+  const caller = async (name, app, {network = false, rights = []} = {}) => {
     const project = join(dir, name);
     mkdirSync(project);
-    const id = w.ctx.tree.create('~', 'user', {name, account: name, permissions: [{node: app, methods: ['agent.**', 'claude.terminal'], events: 'agent.**', lease: true}, ...(network ? [{network: true}] : [])], files: {open: true, keys: {project: key(`/data/${basename(dir)}/${name}`, 'RW')}}}).id;
+    const id = w.ctx.tree.create('~', 'user', {name, account: name, permissions: [{node: app, methods: ['agent.**', 'claude.terminal'], events: 'agent.**', lease: true}, ...(network ? [{network: true}] : []), ...rights], files: {open: true, keys: {project: key(`/data/${basename(dir)}/${name}`, 'RW')}}}).id;
     const c = w.open(id);
-    const {id: lease} = must(await c.call(`${id}/+`, '$.new.lease', {name: 'session', to: [app], delegate: 1, exec: true, rpc: [], files: true}));
+    const {id: lease} = must(await c.call(`${id}/+`, '$.new.lease', {name: 'session', to: [app], delegate: 1, exec: true, rpc: rights, files: true}));
     must(await c.req('subscriptions.add', {subscriptions: [{id: 's', node: app}]}));
     const raw = (method, input = {}) => c.call(app, method, input), call = async (method, input) => must(await raw(method, input));
     return {id, project, lease, network, conn: c, raw, call, events: name => c.out.filter(m => m.method === '$.event' && (!name || m.params.name === name)).map(m => m.params),
       create: async (input = {}) => (await call('agent.session.create', {lease, settings: {cwd: project}, ...input})).session, run: (session, input) => call('agent.session.run', {session, input})};
   };
-  return {...w, dir, provider, must, own, main, holder, caller};
+  return {...w, dir, provider, must, own, main, profile, holder, caller};
 }
