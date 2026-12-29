@@ -1,0 +1,65 @@
+// People with folders who lend them to an APP, in a real controller, with a stand-in for the model.
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import nodeTest from 'node:test';
+import { listenAdminSocket } from '../src/admin-socket.ts';
+import { appWorld } from './apps-helpers.ts';
+// @ts-ignore: comes with the package
+import { fakeProvider } from '/workspace/pkgs/tests/provider.mjs';
+
+const [shard, shards] = (process.env.SHARD ?? '1/1').split('/').map(Number);
+let count = 0;
+export const test = (name, ...rest) => { if (count++ % shards === shard - 1) nodeTest(name, ...rest); };
+export const PKGS = '/workspace/pkgs', SECRETS = ['SECRET-ACCESS-7', 'SECRET-REFRESH-7'];
+export const sleep = ms => new Promise(r => setTimeout(r, ms));
+const key = (path, access) => ({origin: '~', key: 'workspace', path, access});
+
+export async function world(t, {answer} = {}) {
+  const w = appWorld(), dir = mkdtempSync('/workspace/data/test-');
+  chmodSync(dir, 0o755);
+  // "sh COMMAND", "read PATH", "tool NAME JSON" make the model call a tool; then it answers with what the tool gave.
+  const provider = await fakeProvider(t, answer ?? ((request, last) => {
+    // The program adds messages of its own after what the person or the tool said.
+    const blocks = request.messages.slice(request.messages.findLastIndex(m => m.role === 'assistant') + 1).flatMap(m => typeof m.content === 'string' ? [{type: 'text', text: m.content}] : m.content);
+    const result = blocks.find(b => b.type === 'tool_result');
+    if (result) return {text: `got: ${typeof result.content === 'string' ? result.content : JSON.stringify(result.content)}`};
+    const text = blocks.filter(b => b.type === 'text').map(b => b.text).find(x => /^(sh|read|tool) /.test(x)) ?? '';
+    if (text.startsWith('sh ')) return {call: {name: 'Bash', input: {command: text.slice(3), description: 'test', dangerouslyDisableSandbox: true}}};
+    if (text.startsWith('read ')) return {call: {name: 'Read', input: {file_path: text.slice(5)}}};
+    if (text.startsWith('tool ')) { const [, name, input] = text.match(/^tool (\S+) (.*)$/s); return {call: {name, input: JSON.parse(input)}}; }
+    return {text: 'ok'};
+  }), {tls: {key: readFileSync(`${PKGS}/tests/key.pem`), cert: readFileSync(`${PKGS}/tests/cert.pem`)}});
+  mkdirSync('/run/pappai-admin', {recursive: true});
+  const server = await listenAdminSocket('/run/pappai-admin/rpc.sock', w.ctx), apps = [];
+  t.after(async () => { for (const id of apps) { try { w.ctx.apps.stop(id); } catch { /* stopped */ } } w.stopAll(); server.close(); await sleep(300); });
+  const must = r => { assert.ok(r && !r.error, JSON.stringify(r?.error ?? 'no answer')); return r.result; };
+
+  const holder = async () => {
+    const home = join(dir, 'holder');
+    mkdirSync(join(home, 'login'), {recursive: true});
+    writeFileSync(join(home, 'login', '.credentials.json'), JSON.stringify({claudeAiOauth: {accessToken: SECRETS[0], refreshToken: SECRETS[1], expiresAt: Date.now() + 8 * 3600_000, scopes: ['user:inference', 'user:profile'], subscriptionType: 'pro'}}), {mode: 0o600});
+    const id = await w.app({handlers: {main: {run: {command: process.execPath, args: ['--no-warnings', `${PKGS}/tests/holder.mjs`]}, persistent: true, concurrency: 16}}, features: {'probe.turn': {type: 'method', handler: 'main', description: 'x', timeoutMs: null}}},
+      {permissions: [{network: true}], files: {open: [], keys: {code: key('/pkgs', 'R'), home: key(`/data/${basename(dir)}/holder`, 'RW')}}});
+    apps.push(id);
+    /** Turns of one session. */
+    const turns = async (who, prompts, {session = randomUUID(), ...more} = {}) => {
+      const late = setTimeout(() => console.error('model saw', provider.seen, readFileSync(join(home, 'sessions', session, 'debug.log'), 'utf8').split('\n').slice(-60).join('\n')), 25_000);
+      const r = must(await w.owner.req('call', {node: id, method: 'probe.turn', input: {lease: who.lease, session, prompts, network: who.network, cwd: who.project, home: join(home, 'sessions', session), login: join(home, 'login'), port: provider.port,
+        model: who.network ? provider.url : `https://model.test:${provider.port}`, ...more}}, 40_000));
+      clearTimeout(late);
+      if (!r.results.length) console.error('model saw', provider.seen, r.errors);
+      return {...r, session, texts: r.results.map(x => x.text ?? JSON.stringify(x))};
+    };
+    return {id, home, turns};
+  };
+  const caller = async (name, app, {network = false} = {}) => {
+    const project = join(dir, name);
+    mkdirSync(project);
+    const id = w.ctx.tree.create('~', 'user', {name, account: name, permissions: [{node: app, lease: true}, ...(network ? [{network: true}] : [])], files: {open: true, keys: {project: key(`/data/${basename(dir)}/${name}`, 'RW')}}}).id;
+    const {id: lease} = must(await w.open(id).call(`${id}/+`, '$.new.lease', {name: 'session', to: [app], delegate: 1, exec: true, rpc: [], files: true}));
+    return {id, project, lease, network};
+  };
+  return {...w, dir, provider, must, holder, caller};
+}

@@ -1,0 +1,20 @@
+{
+  "name": "@flinbein/pappai-app-claude",
+  "version": "0.1.0",
+  "description": "A pappai APP that runs Claude Code sessions with a Claude subscription",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/flinbein/pappai-app-claude.git"
+  },
+  "type": "module",
+  "engines": {"node": ">=26.4.0"},
+  "bin": {"pappai-app-claude-setup": "bin/setup.mjs"},
+  "files": ["bin/", "src/"],
+  "publishConfig": {"access": "public"},
+  "scripts": {"test": "node --test --test-timeout=30000 \"test/*.test.mjs\""},
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.358",
+    "@flinbein/pappai-agent-kit": "^0.1.8",
+    "@flinbein/pappai-tui": "^0.1.3"
+  }
+}
