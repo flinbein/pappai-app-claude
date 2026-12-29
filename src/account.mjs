@@ -29,6 +29,11 @@ export class Account {
       error && typeof error.code !== 'number' ? reject(new MethodError('agent.provider_error', `Claude Code did not answer: ${error.code ?? error.signal}`)) : resolve({code: error?.code ?? 0, stdout, stderr})));
   }
 
+  /** For runTerminal of the kit: the program where a person signs in on the terminal of a call. Its code comes to nobody else. */
+  open() {
+    return {command: '/usr/bin/env', args: ['-i', ...Object.entries({...this.#env, TERM: 'xterm-256color'}).map(([k, v]) => `${k}=${v}`), claudeBinary(), 'auth', 'login']};
+  }
+
   /** A turn was refused because the sign-in is not valid any more. */
   expired() {
     if (this.#expired && this.#expired >= this.#written()) return;

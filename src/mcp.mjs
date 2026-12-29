@@ -1,5 +1,10 @@
 // The MCP servers of a session, for Claude Code. They stay in this process, and the messages go through the pipe of the
-// program: so a lease without a network needs nothing more, and nobody else can reach them.
+// program: so a lease without a network needs nothing more, and nobody else can reach them. A window has no such pipe; there
+// a small program (tools.mjs) stands for each server and passes the messages to a socket in a folder that only it sees.
+import { chmodSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { join } from 'node:path';
+import { readLines } from '@flinbein/pappai-agent-kit/lines';
 
 const NEWS = {jsonrpc: '2.0', method: 'notifications/tools/list_changed'};
 
@@ -50,4 +55,23 @@ class Server {
 export function sdkServers(servers) {
   const all = servers.map(({name, upstream}) => ({type: 'sdk', name, instance: new Server(upstream, name === 'pappai')}));
   return {mcpServers: Object.fromEntries(all.map(s => [s.name, s])), retry: () => Promise.all(all.map(s => s.instance.retry()))};
+}
+
+/** For a window: a socket for each server in the folder, by its place in the list. */
+export async function socketServers(servers, dir) {
+  const open = new Set(), all = await Promise.all(servers.map(async ({name, upstream}, i) => {
+    const path = join(dir, `mcp-${i}.sock`);
+    const server = createServer(socket => {
+      open.add(socket);
+      const transport = {start: async () => {}, send: async m => { if (!socket.destroyed) socket.write(JSON.stringify(m) + '\n'); }}, own = new Server(upstream, name === 'pappai');
+      socket.on('error', () => {});
+      socket.on('close', () => { open.delete(socket); void own.close(); });
+      void own.connect(transport);
+      readLines(socket, line => { let m; try { m = JSON.parse(line); } catch { return; } transport.onmessage(m); });
+    });
+    await new Promise((resolve, reject) => { server.once('error', reject); server.listen(path, resolve); });
+    chmodSync(path, 0o600);
+    return {name, server, socket: `mcp-${i}.sock`};
+  }));
+  return {servers: all.map(({name, socket}) => ({name, socket})), close: () => { for (const s of open) s.destroy(); for (const {server} of all) server.close(); }};
 }

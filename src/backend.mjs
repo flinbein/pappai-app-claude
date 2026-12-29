@@ -12,6 +12,7 @@ import { Sessions } from './sessions.mjs';
 import { writeTools } from './tools.mjs';
 import { openTunnel } from './tunnel.mjs';
 
+const PLACE = '/tmp/pappai-claude';
 const NET = '/proc/self/ns/net';
 /** Whether processes of a lease have the network. It is that of the lessor, whose rights a holder cannot ask about; but a
  *  process with the network is in the same namespace as this APP, and one without it has a namespace of its own. */
@@ -24,7 +25,8 @@ const leaseNetwork = lease => new Promise((resolve, reject) => execFile('pappai'
 
 /** The backend of createAgent. baseUrl: of a gateway that stands for the servers of Anthropic; onStatus: the sign-in began or ended. */
 export async function startBackend({runtime, home, version, publish, limits, onStatus, baseUrl, log = m => console.error(m)}) {
-  const login = join(home, 'claude'), net = join(home, 'net'), env = baseUrl ? {ANTHROPIC_BASE_URL: baseUrl} : {};
+  // The path of a socket must be short, and the home of an APP may be deep.
+  const login = join(home, 'claude'), net = join(PLACE, 'net'), env = baseUrl ? {ANTHROPIC_BASE_URL: baseUrl} : {};
   for (const folder of [login, net]) mkdirSync(folder, {recursive: true, mode: 0o700});
   const tools = writeTools(join(home, 'tools'));
   const tunnel = await openTunnel({path: join(net, 'model.sock')});
@@ -37,8 +39,8 @@ export async function startBackend({runtime, home, version, publish, limits, onS
     }
     if (data.suspended) throw new MethodError('lease_suspended', 'The lease of the session is suspended');
   };
-  const sessions = new Sessions({home, index, limits, publish, readLease, network: leaseNetwork, project: createProject(), onExpired: () => account.expired(), log,
-    launch: ({lease, session, folder, cwd, network, args}) => !lease ? launchAlone({args, home: folder, login, cwd, env}) : launch({lease, session, cwd, args, home: folder, login, tools, ...(network ? {} : {tunnel: net}), env})});
+  const sessions = new Sessions({home, windows: join(PLACE, 'windows'), index, limits, publish, readLease, network: leaseNetwork, project: createProject(), onExpired: () => account.expired(), log,
+    launch: ({lease, session, folder, cwd, network, args, window}) => !lease ? launchAlone({args, home: folder, login, cwd, env}) : launch({lease, session, cwd, args, window, home: folder, login, tools, ...(network ? {} : {tunnel: net}), env})});
   account.onChange(onStatus);
   // The end of a turn is told to the owner of its session.
   await learnLessors(runtime, index);
@@ -50,9 +52,10 @@ export async function startBackend({runtime, home, version, publish, limits, onS
   const daily = setInterval(sweepUnbound, 24 * 60 * 60_000);
   daily.unref();
   return {
-    account, index, sessions, reads: createReads({index, transcript: s => sessions.transcript(s), running: s => sessions.running(s), usage: s => sessions.usage(s)}),
+    account, index, sessions, reads: createReads({index, transcript: s => sessions.transcript(s), running: s => sessions.running(s), usage: s => sessions.usage(s), open: s => sessions.open(s)}),
     status: async () => ({...await account.status(), version}),
     models: () => account.models(),
+    openTerminal: ({row, access, lent, cwd}) => sessions.window(row, {access, lent, cwd}),
     async stop(options) { clearInterval(daily); await sessions.stop(options); await tunnel.close(); index.close(); },
   };
 }

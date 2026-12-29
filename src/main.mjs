@@ -35,7 +35,7 @@ try {
   accessSync(home, constants.W_OK);
   config = new ConfigStore(join(home, 'config.json'));
   agent = createAgent({
-    runtime, self, config, provider: {name: 'claude', title: 'Claude', version}, log,
+    runtime, self, config, provider: {name: 'claude', title: 'Claude', version, exclusive: true}, log,
     startBackend: (publish, limits) => startBackend({runtime, home, version, baseUrl: process.env.ANTHROPIC_BASE_URL, publish, limits, log, onStatus: (_, {signedIn = false}) => void (signedIn ? agent.signedIn() : agent.statusChanged()).catch(e => log(e.message))}),
   });
   terminals = await serveTerminals({agent, log});

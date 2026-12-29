@@ -6,10 +6,11 @@ import { readHistory, readTurn } from './history.mjs';
 /** The index keeps only that a turn was cut, not by what. */
 export const CUT = 'Claude Code or this APP ended during the turn';
 
-export function createReads({index, transcript, running = () => [], usage: used = () => null}) {
+export function createReads({index, transcript, running = () => [], usage: used = () => null, open = () => false}) {
   const summary = row => ({
     session: row.session, title: row.title, ...(row.preview !== null ? {preview: row.preview} : {}), createdAt: row.createdAt, updatedAt: row.updatedAt,
     turn: row.turn ? {id: row.turn, state: 'working'} : row.state.lastTurn ? {id: row.state.lastTurn, state: 'ended'} : null,
+    ...(open(row.session) ? {window: true} : {}),
   });
   const size = ({session}) => { try { return statSync(transcript(session)).size; } catch { return 0; } };
   const describe = (row, {id, startedAt, endedAt, end}) => {

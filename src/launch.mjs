@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { dirname } from 'node:path';
 
 const PLACE = '/run/claude';
-export const HOME = `${PLACE}/home`, LOGIN = `${PLACE}/login`, TOOLS = `${PLACE}/tools`;
+export const HOME = `${PLACE}/home`, LOGIN = `${PLACE}/login`, TOOLS = `${PLACE}/tools`, WINDOW = `${PLACE}/window`;
 const TOOL_MS = 3600_000;
 const SOCKET = `${PLACE}/net/model.sock`, PORT = 3129;
 
@@ -20,15 +20,17 @@ export function claudeBinary() {
 const REMOVED = ['AskUserQuestion', 'ListAgents', 'ReportFindings', 'EnterPlanMode', 'ExitPlanMode', 'EnterWorktree', 'ExitWorktree', 'RemoteTrigger', 'CronCreate', 'CronDelete', 'CronList', 'PushNotification', 'SendMessage', 'ScheduleWakeup', 'SavePlugin', 'Artifact', 'LSP', 'Monitor'];
 const ALLOWED = ['Bash', 'BashOutput', 'KillShell', 'Read', 'Edit', 'Write', 'NotebookEdit', 'Glob', 'Grep', 'Skill', 'Agent', 'Task', 'TaskOutput', 'TaskStop', 'TaskCreate', 'TaskGet', 'TaskList', 'TaskUpdate', 'TodoWrite', 'ToolSearch'];
 const WEB = ['WebSearch', 'WebFetch'];
+// A person in a window can answer.
+const PERSON = ['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode'];
 
-/** network: of the lease. mcp: the names of the connections. */
-export function settings({network, mcp = []}) {
+/** network: of the lease. mcp: the names of the connections. window: a person sits before it. */
+export function settings({network, mcp = [], window = false}) {
   return {
     permissions: {
       defaultMode: 'dontAsk',
-      allow: [...ALLOWED, ...(network ? WEB : []), ...mcp.map(name => `mcp__${name}`)],
+      allow: [...ALLOWED, ...(window ? PERSON : []), ...(network ? WEB : []), ...mcp.map(name => `mcp__${name}`)],
       // /proc leads to the same files by other names.
-      deny: [`Read(/${PLACE}/**)`, `Edit(/${PLACE}/**)`, 'Read(//proc/**)', 'Edit(//proc/**)', ...REMOVED, ...(network ? [] : WEB)],
+      deny: [`Read(/${PLACE}/**)`, `Edit(/${PLACE}/**)`, 'Read(//proc/**)', 'Edit(//proc/**)', ...REMOVED.filter(name => !window || !PERSON.includes(name)), ...(network ? [] : WEB)],
     },
     disableAllHooks: true, disableSkillShellExecution: true, disableBundledSkills: true, skillOverrides: {'plugin-authoring': 'off'}, disableClaudeAiConnectors: true, syncClaudeAiSkills: false, syncClaudeAiPlugins: false,
     disableArtifact: true, autoMemoryEnabled: false,
@@ -47,19 +49,38 @@ export const environment = {
   DISABLE_AUTOUPDATER: '1', DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1',
 };
 
+// What the owner of the lease sets for its processes could make `claude` load a library or go through a proxy of theirs, and
+// so read the sign-in. Only these come through.
+const KEPT = ['HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ', 'TERM', 'PWD', 'PAPPAI_.*'];
+// The shell that starts it must not load a library either. The terminal of pappai finds its own program with PATH, so the
+// PATH of `claude` is set after both.
+const SYSTEM = '/usr/bin:/bin';
+const EMPTY = {LD_PRELOAD: '', LD_LIBRARY_PATH: '', ENV: ''};
+const forget = names => `unset $(env | sed -n 's/^\\([A-Za-z_][A-Za-z0-9_]*\\)=.*/\\1/p' | grep -vxE '${[...KEPT, ...names].join('|')}'); `;
+
+// The commands that change the sign-in are for the owner of the account; the others lead out of this program.
+const WINDOW_ENVIRONMENT = {
+  TERM: 'xterm-256color', COLORTERM: 'truecolor', CLAUDE_CODE_FORCE_TERMINAL_IMAGES: '{{KITTY}}', CLAUDE_CODE_NO_FLICKER: '{{KITTY}}', CLAUDE_CODE_DISABLE_AGENT_VIEW: '1',
+  ...Object.fromEntries(['LOGIN', 'LOGOUT', 'UPGRADE', 'EXTRA_USAGE', 'FEEDBACK', 'BUG', 'DOCTOR', 'INSTALL_GITHUB_APP'].map(name => [`DISABLE_${name}_COMMAND`, '1'])),
+};
+/** The file that is locked as long as the program of a window runs. */
+export const LOCK = '.window';
+
 /**
  * The command that starts `claude` with these arguments.
- * @param {{lease: string, session: string, cwd?: string, args: string[], home: string, login: string, tools: string, tunnel?: string, tty?: boolean, env?: object, binary?: string}} options
- *   home: the folder of the session; login: the folder with the sign-in; tools: the folder of writeTools; tunnel: the folder of the socket of openTunnel, for a lease without network
+ * @param {{lease: string, session: string, cwd?: string, args: string[], home: string, login: string, tools: string, tunnel?: string, window?: string, env?: object, binary?: string}} options
+ *   home: the folder of the session; login: the folder with the sign-in; tools: the folder of writeTools; tunnel: the folder of the socket of openTunnel, for a lease without network;
+ *   window: the folder with the files of a window, which runs on a terminal; {{KITTY}} in the arguments is for runTerminal of the kit
  */
-export function launch({lease, session, cwd = '/tmp', args, home, login, tools, tunnel, tty = false, env = {}, binary = claudeBinary()}) {
+export function launch({lease, session, cwd = '/tmp', args, home, login, tools, tunnel, window, env = {}, binary = claudeBinary()}) {
   const lend = (from, to, mode) => ['--forward-holder', `${from}:${to}:${mode}`];
   const proxy = tunnel ? {HTTPS_PROXY: `http://127.0.0.1:${PORT}`, HTTP_PROXY: `http://127.0.0.1:${PORT}`} : {};
+  const own = {...environment, ...(window ? WINDOW_ENVIRONMENT : {}), ...proxy, ...env};
   const bridge = tunnel ? `: "$(${process.execPath} ${TOOLS}/bridge.mjs ${PORT} ${SOCKET} 3>&1 >/dev/null &)"; ` : '';
-  return {command: 'pappai', args: ['--as', lease, '--tag', `session=${session}`, 'run', '--rpc', ...(tty ? ['--tty'] : []),
-    ...lend(dirname(binary), `${PLACE}/bin`, 'ro'), ...lend(home, HOME, 'rw'), ...lend(login, LOGIN, 'rw'), ...lend(tools, TOOLS, 'ro'), ...(tunnel ? lend(tunnel, `${PLACE}/net`, 'ro') : []),
-    ...Object.entries({...environment, ...proxy, ...env}).flatMap(([k, v]) => ['--env', `${k}=${v}`]),
-    '/bin/sh', '-c', `${bridge}cd "$1" && shift && exec "$@"`, 'sh', cwd, `${PLACE}/bin/claude`, ...args]};
+  return {command: 'pappai', args: ['--as', lease, '--tag', `session=${session}`, 'run', '--rpc', ...(window ? ['--tty'] : []),
+    ...lend(dirname(binary), `${PLACE}/bin`, 'ro'), ...lend(home, HOME, 'rw'), ...lend(login, LOGIN, 'rw'), ...lend(tools, TOOLS, 'ro'), ...(tunnel ? lend(tunnel, `${PLACE}/net`, 'ro') : []), ...(window ? lend(window, WINDOW, 'ro') : []),
+    ...Object.entries({...EMPTY, ...own, PATH: SYSTEM}).flatMap(([k, v]) => ['--env', `${k}=${v}`]),
+    '/bin/sh', '-c', `${forget(Object.keys(own))}${bridge}${window ? `exec 9>${HOME}/${LOCK}; /usr/bin/flock -n 9 || { echo "This session is open in another window" >&2; exit 1; }; ` : ''}export PATH=${own.PATH}; cd "$1" && shift && exec "$@"`, 'sh', cwd, `${PLACE}/bin/claude`, ...args]};
 }
 
 /** The same beside this APP, for a task without a lease. Such a process must have no tools of its own. */

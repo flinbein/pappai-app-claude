@@ -46,7 +46,7 @@ export async function setup(t, {home = mkdtempSync(join(tmpdir(), 'claude-app-')
   const shell = join(home, 'bash');
   writeFileSync(shell, '#!/bin/sh\ncase "$*" in *SNAPSHOT_FILE*) exit 1;; esac\nexec /bin/sh "$@"\n', {mode: 0o755});
   const index = new SessionIndex(join(home, 'sessions.sqlite')), events = [], started = [], project = mkdtempSync(join(tmpdir(), 'project-')), leases = {};
-  const sessions = new Sessions({home, index, limits: () => ({maxSessionSize: 200 * 2 ** 20, maxActiveTurns: 4, unboundDays: 30, ...limits}),
+  const sessions = new Sessions({home, windows: join(home, 'windows'), index, limits: () => ({maxSessionSize: 200 * 2 ** 20, maxActiveTurns: 4, unboundDays: 30, ...limits}),
     publish: (of, name, data) => events.push({name, ...data}), readLease: async lease => { if (leases[lease]) throw leases[lease]; }, network: async () => true, log: () => {},
     launch: ({args, cwd, session, folder}) => {
       started.push({session, args});

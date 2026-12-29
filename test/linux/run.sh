@@ -14,7 +14,7 @@ mv "$ctx"/flinbein-pappai-app-claude-*.tgz "$ctx/claude.tgz"
 cp -r "$here/test/linux" "$here/test/provider.mjs" "$here/test/fake-mcp.mjs" "$ctx/"
 docker build -q -t pappai-test-claude -f "$ctx/linux/Dockerfile" "$ctx" >/dev/null
 shift
-[ $# -gt 0 ] || set -- sandbox app profile window
+[ $# -gt 0 ] || set -- sandbox app profile window terminal
 files=; for n in "$@"; do files="$files tests/claude-$n.test.ts"; done
 # No network: the sign-in is not real, and nobody outside should see it.
 # The folders of the APPs are in memory: The program waits for the disk at every write.
@@ -22,7 +22,7 @@ files=; for n in "$@"; do files="$files tests/claude-$n.test.ts"; done
 shards=${SHARDS:-3} i=0 failed=0 pids=
 while [ $i -lt "$shards" ]; do
   i=$((i + 1))
-  docker run --rm --network none --tmpfs /tmp:exec,size=1g --tmpfs /workspace/data:exec,size=1g --cap-add SYS_ADMIN --security-opt seccomp=unconfined --cgroupns=private -e "SHARD=$i/$shards" -e TURNS pappai-test-claude \
+  docker run --rm --network none --tmpfs /tmp:exec,size=1g --tmpfs /workspace/data:exec,size=1g --cap-add SYS_ADMIN --security-opt seccomp=unconfined --cgroupns=private -e "SHARD=$i/$shards" -e TURNS -e RAW pappai-test-claude \
     node --enable-experimental-regexp-engine-on-excessive-backtracks --test --test-concurrency=1 --test-force-exit --test-timeout=60000 --test-reporter=spec ${TEST_OPTIONS:-} $files > "$ctx/$i.log" 2>&1 &
   pids="$pids $!"
 done

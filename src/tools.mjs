@@ -17,10 +17,19 @@ createServer(a => {
 }).listen(Number(port), '127.0.0.1', () => closeSync(3));
 `;
 
+// Stands for an MCP server in a window.
+const PIPE = `import { connect } from 'node:net';
+const socket = connect(process.argv[2]);
+socket.on('error', () => process.exit(1));
+socket.on('close', () => process.exit());
+process.stdin.pipe(socket).pipe(process.stdout);
+`;
+
 /** Writes them into a folder, which launch() then lends. */
 export function writeTools(dir) {
   mkdirSync(dir, {recursive: true, mode: 0o700});
   writeFileSync(join(dir, 'bash'), SHELL, {mode: 0o755});
   writeFileSync(join(dir, 'bridge.mjs'), BRIDGE);
+  writeFileSync(join(dir, 'pipe.mjs'), PIPE);
   return dir;
 }

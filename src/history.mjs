@@ -122,6 +122,32 @@ export const readTurn = (path, id, names = {}) => reading(path, async file => {
   return turn;
 });
 
+/** The tokens in the context after an answer of the model; 0 when it does not tell. */
+export function tokensOf({input_tokens: a, cache_creation_input_tokens: b, cache_read_input_tokens: c, output_tokens: d} = {}) {
+  const input = (a ?? 0) + (b ?? 0) + (c ?? 0);
+  return input && input + (d ?? 0);
+}
+/**
+ * What the index learns from a file that a window wrote: the first message, and the last turn.
+ * @returns {Promise<{preview: string | null, turn: string | null, ended: boolean | null, tokens: number | null, time: number | null}>}  ended: null when nothing was said
+ */
+export const learn = (path, names = {}) => reading(path, async file => {
+  const meaning = reader(names), found = {preview: null, turn: null, ended: null, tokens: null, time: null};
+  for await (const {line} of file.backward(file.size)) {
+    const entry = meaning(line);
+    if (!entry) continue;
+    found.time ??= entry.time;
+    if (found.tokens === null && entry.calls) found.tokens = tokensOf(JSON.parse(line).message.usage) || null;
+    if (entry.end !== undefined) found.ended ??= entry.end !== null;
+    if (entry.begins !== undefined) { found.turn = entry.begins; break; }
+  }
+  if (found.turn) for await (const {line} of file.forward(0)) {
+    const item = meaning(line)?.items.find(i => i.role === 'user');
+    if (item) { found.preview = item.text; break; }
+  }
+  return found;
+});
+
 /** The size without a line that is half written. */
 export const wholeSize = path => reading(path, async file => file.size);
 /**
