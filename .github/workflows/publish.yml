@@ -25,7 +25,8 @@ jobs:
           package-manager-cache: false
       - run: npm ci --ignore-scripts
       - run: node scripts/release.mjs prepare
-      - run: npm test
+      # In Docker without a network: the sign-in of the tests is not real, and nobody outside should see it.
+      - run: KIT_SOURCE=node_modules/@flinbein/pappai-agent-kit sh test/run.sh
       - run: |
           mkdir artifact
           npm pack --ignore-scripts --pack-destination artifact
