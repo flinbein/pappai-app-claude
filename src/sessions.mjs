@@ -1,13 +1,15 @@
 // The sessions of the account at work. A turn has the ID of the message that began it. Each session has a folder of its
 // own, and a process only while it works and a little longer.
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readdirSync, statSync } from 'node:fs';
+import { createReadStream, createWriteStream, mkdirSync, readdirSync, statSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { copyTranscriptForFork } from '@anthropic-ai/claude-agent-sdk';
 import { sessionSettings } from '@flinbein/pappai-agent-kit/config';
+import { HANDOFF, serviceInstructions } from '@flinbein/pappai-agent-kit/instructions';
 import { openServers } from '@flinbein/pappai-agent-kit/mcp';
 import { MethodError } from '@flinbein/pappai-agent-kit/runtime';
-import { serviceInstructions } from './instructions.mjs';
+import { cutOf, wholeSize } from './history.mjs';
 import { sdkServers } from './mcp.mjs';
 import { ClaudeProcess } from './process.mjs';
 
@@ -26,10 +28,17 @@ export function contentOf(input) {
   });
 }
 
+function demand(mcp, strict) {
+  const missing = mcp.filter(m => !m.ok);
+  if (strict && missing.length) throw new MethodError('mcp_unavailable', `MCP connections are not available: ${missing.map(m => m.node).join(', ')}`, {mcp: missing.map(({node, error}) => ({node, ...error}))});
+}
+
 export class Sessions {
   #o; #live = new Map(); #queues = new Map(); #stopped = false;
   // The lease that a window lends to an unbound session, while the window is open.
   #lent = new Map();
+  // Tasks beside the sessions, and folders that the index does not know yet.
+  #tasks = new Set(); #making = new Set();
 
   /**
    * @param {object} options
@@ -38,7 +47,7 @@ export class Sessions {
    * @param {(of: {owner: string | null, lessor: string | null}, name: string, data: object) => void} options.publish
    * @param {(lease: string) => Promise<void>} options.readLease  throws lease_revoked or lease_suspended
    * @param {(lease: string) => Promise<boolean>} options.network  whether processes of the lease have the network
-   * @param {(of: {lease: string, session: string, folder: string, cwd: string, network: boolean, args: string[]}) => {command: string, args: string[], cwd?: string, env?: object}} options.launch
+   * @param {(of: {lease: string | null, session: string, folder: string, cwd: string, network: boolean, args: string[]}) => {command: string, args: string[], cwd?: string, env?: object}} options.launch  lease: null for a task without one
    * @param {ReturnType<typeof import('./project.mjs').createProject>} [options.project]
    * @param {Function} [options.connect]  that of openServers
    */
@@ -79,6 +88,7 @@ export class Sessions {
 
   #heard(live, m) {
     if (m.type === 'result') { this.#result(live, m); return; }
+    if (m.type === 'system') { this.#compacted(live, m); return; }
     if (m.type !== 'assistant' && m.type !== 'user') return;
     // What a subagent does belongs to the tool that started it.
     if (m.parent_tool_use_id) return;
@@ -92,17 +102,29 @@ export class Sessions {
     this.#changed(live);
   }
 
+  #compacted(live, {subtype, uuid, compact_metadata: made, compact_result, compact_error}) {
+    if (subtype === 'status' && compact_result === 'failed' && live.turn?.compacts) live.turn.failure = compact_error || 'The history was not compacted';
+    if (subtype !== 'compact_boundary') return;
+    if (live.usage && made.post_tokens !== undefined) live.usage = {...live.usage, tokens: made.post_tokens};
+    // The program does not write our ID of this turn down.
+    if (made.trigger !== 'manual' || !live.turn?.compacts) return;
+    live.turn.made = true;
+    this.#remember(live.session, {compactions: {...this.#o.index.get(live.session)?.state.compactions, [uuid]: live.turn.id}});
+  }
+
   #result(live, m) {
     // Nobody waits for it: a process that begins or was interrupted between turns.
     if (!live.turn) return;
     const {turn} = live, failed = m.subtype !== 'success' || m.is_error;
     // A message that came too late for this turn begins the next one.
-    const taken = m.user_message_uuids, late = taken && !turn.stop ? turn.messages.filter(id => !taken.includes(id)) : [];
+    // The program says so in words when there is nothing to compact.
+    if (turn.compacts && !turn.made) turn.failure ??= m.result || 'The history was not compacted';
+    const taken = m.user_message_uuids ?? (turn.compacts ? [] : null), late = taken && !turn.stop ? turn.messages.filter(id => !taken.includes(id) && !(turn.compacts && id === turn.id)) : [];
     this.#measure(live);
     if (live.expired) { live.expired = false; this.#o.onExpired(); }
     this.#finish(live, turn.stop ? {turn: turn.id, status: 'interrupted'}
-      : failed ? {turn: turn.id, status: 'failed', error: m.errors?.join('; ') || m.result || m.subtype}
-        : {turn: turn.id, status: 'completed', ...(m.result ? {output: m.result} : {})});
+      : failed || turn.failure ? {turn: turn.id, status: 'failed', error: turn.failure || m.errors?.join('; ') || m.result || m.subtype}
+        : {turn: turn.id, status: 'completed', ...(m.result && !turn.compacts ? {output: m.result} : {})});
     if (late.length) this.#begin(live, late);
   }
   /** The program knows the window only while it runs; the count of the tokens comes with every answer. */
@@ -130,9 +152,9 @@ export class Sessions {
 
   // ---- Turns
 
-  #begin(live, messages) {
+  #begin(live, messages, compacts = false) {
     const [id] = messages;
-    live.turn = {id, messages, stop: false, done: Promise.withResolvers()};
+    live.turn = {id, messages, compacts, stop: false, done: Promise.withResolvers()};
     clearTimeout(live.idle);
     this.#o.index.update(live.session, {turn: id, updatedAt: Date.now()});
     this.#publish(live, 'session.turn', {turn: id, state: 'working'});
@@ -203,8 +225,7 @@ export class Sessions {
     mkdirSync(folder, {recursive: true, mode: 0o700});
     const link = this.#open({session, lease, access, names: row.state.names});
     try {
-      const [network, project, mcp] = await Promise.all([this.#o.network(lease), this.#o.project.prepare({lease, settings, folder}), link.probe(),
-        ...link.servers.filter(s => !s.node).map(s => s.upstream.probe(READY_MS))]);
+      const [network, project, mcp] = await Promise.all([this.#o.network(lease), this.#o.project.prepare({lease, settings, folder}), link.probe(), ...this.#warm(link)]);
       this.#running();
       this.#remember(session, {mcp, names: link.names});
       return this.#start({row, lease, made, folder, network, project, link, last: live?.last, usage: live?.usage});
@@ -214,22 +235,41 @@ export class Sessions {
   #start({row: {session, owner, lessor, settings, state: {access}}, lease, made, folder, network, project, link, last = null, usage}) {
     const {mcpServers, retry} = sdkServers(link.servers);
     const live = {session, owner, lessor, made, link, retry, turn: null, last, running: new Map(), timer: null, idle: null, expired: false, usage: usage ? {...usage, window: null} : null, process: null};
-    live.process = new ClaudeProcess({session, resume: this.transcript(session) !== null, model: settings.model, effort: settings.effort, network, mcpServers, onSpawn: this.#o.onSpawn,
-      instructions: [serviceInstructions({pappai: access.pappai, mcp: access.mcp.length > 0}), project, settings.instructions].filter(Boolean).join('\n\n'),
-      launch: args => this.#o.launch({lease, session, folder, cwd: settings.cwd ?? '/tmp', network, args}),
+    live.process = this.#process({session, resume: this.transcript(session) !== null, settings, access, lease, folder, network, project, mcpServers,
       on: {message: m => this.#heard(live, m), ended: reason => this.#ended(live, reason)}});
     this.#live.set(session, live);
     return live;
+  }
+  #process({session, settings, access, lease, folder, network, project, cwd = settings.cwd ?? '/tmp', ...options}) {
+    return new ClaudeProcess({session, model: settings.model, effort: settings.effort, network, onSpawn: this.#o.onSpawn,
+      instructions: [lease ? serviceInstructions({pappai: access.pappai, mcp: access.mcp.length > 0}) : '', project, settings.instructions].filter(Boolean).join('\n\n'),
+      launch: args => this.#o.launch({lease, session, folder, cwd, network, args}), ...options});
   }
 
   // ---- What the callers ask for
 
   #running() { if (this.#stopped) throw new MethodError('account_unavailable', 'This APP does not hold its account any more'); }
-  #free() { if ([...this.#live.values()].filter(l => l.turn).length >= this.#o.limits().maxActiveTurns) throw new MethodError('agent.busy', 'Too many turns run in this account'); }
+  #free() { if ([...this.#live.values()].filter(l => l.turn).length + this.#tasks.size >= this.#o.limits().maxActiveTurns) throw new MethodError('agent.busy', 'Too many turns run in this account'); }
   #row(session) {
     const row = this.#o.index.get(session);
     if (!row) throw new MethodError('agent.session_not_found', 'No such session');
     return row;
+  }
+
+  /** What a new session finds: its connections, and folders of skills that cannot be read. */
+  async #check({session, lease, settings, access, strict = false, names}) {
+    const link = this.#open({session, lease, access: {...access, pappai: false}, names});
+    try {
+      const [warnings, mcp] = await Promise.all([this.#o.project.check({lease, settings}), link.probe()]);
+      demand(mcp, strict);
+      return {warnings, mcp, names: link.names};
+    } finally { link.close(); }
+  }
+  async #confirm(session, lease) {
+    // The lease may have been closed before the index knew the session.
+    try { await this.#o.readLease(lease); } catch (e) {
+      if (e.code === 'lease_revoked') { this.#lent.delete(session); this.#o.index.remove(session); throw e; }
+    }
   }
 
   /** lent: a session without a lease of its own, already open in the window that lends this one. */
@@ -237,18 +277,11 @@ export class Sessions {
     this.#running();
     const lease = own ?? lent, session = randomUUID();
     await this.#o.readLease(lease);
-    const link = this.#open({session, lease, access: {...access, pappai: false}});
-    let warnings, mcp;
-    try { [warnings, mcp] = await Promise.all([this.#o.project.check({lease, settings}), link.probe()]); } finally { link.close(); }
-    const missing = mcp.filter(m => !m.ok);
-    if (strict && missing.length) throw new MethodError('mcp_unavailable', `MCP connections are not available: ${missing.map(m => m.node).join(', ')}`, {mcp: missing.map(({node, error}) => ({node, ...error}))});
+    const {warnings, mcp, names} = await this.#check({session, lease, settings, access, strict});
     this.#running();
-    this.#o.index.add({session, owner, lessor: own ? lessor : null, lease: own ?? null, mcpLease: access.mcpLease, title, settings, state: {access, mcp, names: link.names}});
+    this.#o.index.add({session, owner, lessor: own ? lessor : null, lease: own ?? null, mcpLease: access.mcpLease, title, settings, state: {access, mcp, names}});
     if (!own) this.#lent.set(session, lent);
-    // The lease may have been closed before the index knew the session.
-    try { await this.#o.readLease(lease); } catch (e) {
-      if (e.code === 'lease_revoked') { this.#lent.delete(session); this.#o.index.remove(session); throw e; }
-    }
+    await this.#confirm(session, lease);
     this.#o.publish(this.#row(session), 'sessions.changed', {session, change: 'created'});
     return {session, mcp, ...(warnings.length ? {warnings} : {})};
   }
@@ -306,6 +339,125 @@ export class Sessions {
     }
   }
 
+  /** Replaces the history that the model sees by a summary, in a turn of its own. */
+  compact({session}, {access}) {
+    return this.#queue(session, async () => {
+      const row = this.#row(session), running = this.#live.get(session)?.turn;
+      await this.#o.readLease(this.#leaseOf(row));
+      if (running) throw new MethodError('agent.busy', 'A turn is running', {turn: running.id});
+      this.#free();
+      const live = await this.#load(row, access), id = randomUUID();
+      this.#free();
+      this.#begin(live, [id], true);
+      live.process.command(id, '/compact');
+      return {turn: id};
+    });
+  }
+
+  // ---- Copies and tasks
+
+  /** Writes a part of a session into the folder of another one. False: there was nothing to write. */
+  async #copy(row, to, part = {}) {
+    const path = this.transcript(row.session);
+    let cut = {};
+    if (part.upTo || part.before) {
+      cut = path && await cutOf(path, part, row.state.compactions);
+      if (!cut && part.upTo) throw new MethodError('agent.turn_not_found', 'No such turn in this session');
+    }
+    if (!path) return false;
+    // The running turn is not in the file yet, or there is none: everything that is whole.
+    const size = cut?.size ?? await wholeSize(path), folder = join(this.folder(to), 'projects', basename(dirname(path)));
+    if (!size) return false;
+    mkdirSync(folder, {recursive: true, mode: 0o700});
+    await copyTranscriptForFork(createReadStream(path, {end: size - 1}), createWriteStream(join(folder, `${to}.jsonl`), {mode: 0o600}), {sessionId: to, ...(cut?.before ? {before: cut.before} : {})});
+    return true;
+  }
+  /** Works with a folder that the index does not know. keep: whether it stays after success. */
+  async #folderFor(session, run, keep = false) {
+    this.#making.add(session);
+    mkdirSync(this.folder(session), {recursive: true, mode: 0o700});
+    let done = false;
+    try { const result = await run(); done = true; return result; } finally { if (!done || !keep) await this.#clear(session); this.#making.delete(session); }
+  }
+
+  /** A copy with its lease, up to a turn or up to the running one. The turns keep their IDs. */
+  async fork({session: source}, {turn, title, settings: given = {}, access}) {
+    this.#running();
+    const row = this.#row(source), lease = this.#leaseOf(row), session = randomUUID(), settings = sessionSettings(row.settings, given);
+    await this.#o.readLease(lease);
+    if (turn && turn === row.turn) throw new MethodError('agent.busy', 'This turn is running');
+    return this.#folderFor(session, async () => {
+      const [{warnings, mcp, names}, copied] = await Promise.all([this.#check({session, lease, settings, access, names: row.state.names}), this.#copy(row, session, turn ? {upTo: turn} : row.turn ? {before: row.turn} : {})]);
+      this.#running();
+      const lastTurn = copied ? turn ?? row.state.lastTurn : undefined, {compactions, usage} = row.state;
+      this.#o.index.add({session, owner: row.owner, lessor: row.lessor, lease: row.lease, mcpLease: access.mcpLease, title: title ?? row.title, preview: copied ? row.preview : null, settings,
+        state: {access, mcp, names, forkedFrom: source, ...(lastTurn ? {lastTurn} : {}), ...(compactions ? {compactions} : {}), ...(usage && !turn && copied ? {usage} : {})}});
+      if (!row.lease) this.#lent.set(session, lease);
+      await this.#confirm(session, lease);
+      this.#o.publish(this.#row(session), 'sessions.changed', {session, change: 'created'});
+      return {session, mcp, ...(warnings.length ? {warnings} : {})};
+    }, true);
+  }
+
+  /** Runs a task beside the sessions: one turn in a folder that goes away with it. A task ends with its lease. */
+  #aside(lease, signal, run) {
+    this.#running();
+    this.#free();
+    const session = randomUUID(), task = {lease, failure: null, ended: Promise.withResolvers()};
+    task.stop = failure => { task.failure ??= failure; task.ended.resolve({stopped: true}); };
+    const stop = () => task.stop(new MethodError('agent.turn_failed', 'The turn was interrupted'));
+    if (signal?.aborted) stop(); else signal?.addEventListener('abort', stop, {once: true});
+    this.#tasks.add(task);
+    return this.#folderFor(session, () => run(session, task)).finally(() => { this.#tasks.delete(task); signal?.removeEventListener('abort', stop); });
+  }
+  /** One turn; its text, or its data when options have a schema. */
+  async #once(task, content, options) {
+    const {promise, resolve} = task.ended;
+    if (task.failure) throw task.failure;
+    let expired = false;
+    const process = this.#process({...options, on: {ended: reason => resolve({subtype: 'ended', is_error: true, result: `Claude Code ended during the turn${reason ? `: ${reason}` : ''}`}),
+      message: m => { if (m.type === 'result') resolve(m); else if (m.error === 'authentication_failed') expired = true; }}});
+    try {
+      process.send(randomUUID(), content);
+      const m = await promise;
+      if (expired) this.#o.onExpired();
+      if (task.failure) throw task.failure;
+      if (m.terminal_reason === 'prompt_too_long') throw new MethodError('agent.input_too_large', 'The input does not fit into the context of the model');
+      if (m.subtype === 'error_max_structured_output_retries') throw new MethodError('agent.turn_failed', 'The result does not follow the schema');
+      if (m.subtype !== 'success' || m.is_error) throw new MethodError('agent.turn_failed', m.errors?.join('; ') || m.result || m.subtype);
+      return options.schema ? m.structured_output : m.result ?? '';
+    } finally { await process.close(); }
+  }
+
+  /** Without a lease there are no rights that tools could use, so the program has none; the MCP connections stay. */
+  async execute({input, lease = null, settings, access: given, resultSchema: schema, strict = false, signal}) {
+    const content = contentOf(input), access = lease ? given : {...given, pappai: false};
+    return this.#aside(lease, signal, async (session, task) => {
+      if (lease) await this.#o.readLease(lease);
+      const folder = this.folder(session), link = this.#open({session, lease, access});
+      try {
+        const [network, project, mcp] = await Promise.all([lease ? this.#o.network(lease) : true, lease ? this.#o.project.prepare({lease, settings, folder}) : '', link.probe(), ...this.#warm(link)]);
+        demand(mcp, strict);
+        return {output: await this.#once(task, content, {session, resume: false, settings, access, lease, folder, network, project, mcpServers: sdkServers(link.servers).mcpServers, ...(schema ? {schema} : {}), ...(lease ? {} : this.#alone(folder))})};
+      } finally { link.close(); }
+    });
+  }
+  #warm(link) { return link.servers.filter(s => !s.node).map(s => s.upstream.probe(READY_MS)); }
+  #alone(folder) {
+    const cwd = join(folder, 'work');
+    mkdirSync(cwd, {recursive: true, mode: 0o700});
+    return {tools: [], cwd};
+  }
+
+  /** Asks a hidden copy for a summary: it does not disturb a running turn, and needs no lease. */
+  async handoff({session: source}, {signal} = {}) {
+    const row = this.#row(source), settings = {...row.settings, instructions: undefined};
+    return this.#aside(null, signal, async (session, task) => {
+      const resume = await this.#copy(row, session, row.turn ? {before: row.turn} : {}), folder = this.folder(session);
+      return this.#once(task, contentOf(HANDOFF), {session, resume, settings, access: {mcp: [], pappai: false}, lease: null, folder, network: true, project: '', ...this.#alone(folder)});
+    });
+  }
+
   async rename({session}, title) {
     this.#o.index.update(session, {title});
     this.#o.publish(this.#row(session), 'sessions.changed', {session, change: 'updated'});
@@ -344,7 +496,7 @@ export class Sessions {
   async sweep() {
     let names = [];
     try { names = readdirSync(join(this.#o.home, 'sessions')); } catch { /* none yet */ }
-    for (const name of names) if (!this.#o.index.get(name)) await this.#clear(name);
+    for (const name of names) if (!this.#making.has(name) && !this.#o.index.get(name)) await this.#clear(name);
   }
 
   // ---- Leases
@@ -358,13 +510,15 @@ export class Sessions {
   async sweepUnbound(days) {
     for (const row of this.#o.index.unbound(Date.now() - days * 864e5)) await this.delete(row, () => !this.#lent.has(row.session));
   }
-  async leaseClosed(lease) { await Promise.all(this.#o.index.byLease(lease).map(row => this.delete(row))); }
-  async leaseSuspended(lease) { await Promise.all(this.#o.index.byLease(lease).map(row => this.interrupt(row))); }
+  #failTasks(lease, code, message) { for (const task of this.#tasks) if (task.lease === lease) task.stop(new MethodError(code, message)); }
+  async leaseClosed(lease) { this.#failTasks(lease, 'lease_revoked', 'The lease of the task is closed'); await Promise.all(this.#o.index.byLease(lease).map(row => this.delete(row))); }
+  async leaseSuspended(lease) { this.#failTasks(lease, 'lease_suspended', 'The lease of the task is suspended'); await Promise.all(this.#o.index.byLease(lease).map(row => this.interrupt(row))); }
 
   /** finish: the APP goes on without its account, so the turns end now. Otherwise the next start tells their end. */
   async stop({finish = false} = {}) {
     this.#stopped = true;
     const all = [...this.#live.values()];
+    for (const task of this.#tasks) task.stop(new MethodError('account_unavailable', RESTARTED));
     if (finish) for (const live of all) if (live.turn) this.#cut(live, RESTARTED);
     for (const live of all) { clearTimeout(live.timer); clearTimeout(live.idle); }
     await Promise.all(all.map(async live => { await live.process.close(); live.link.close(); }));

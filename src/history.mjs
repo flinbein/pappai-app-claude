@@ -1,7 +1,7 @@
 // The history of a session as its users see it: messages and actions, no thoughts, no output of tools. A tool stands where it
 // ended, so a cursor behind the last item misses nothing that comes later.
 import { MethodError } from '@flinbein/pappai-agent-kit/runtime';
-import { Transcript, meaning, toolItem } from './transcript.mjs';
+import { Transcript, meaning as meaningOf, toolItem } from './transcript.mjs';
 
 // An answer of the APP must fit into one line of the protocol, 16 MiB, whatever its escaping does to the size.
 const PAGE_BYTES = 2 ** 21;
@@ -24,6 +24,11 @@ async function reading(path, read) {
   const file = await Transcript.open(path);
   try { return await read(file); } finally { await file.close(); }
 }
+/** names: turns that the program did not give our ID, {its ID: ours}. */
+const reader = names => line => {
+  const entry = meaningOf(line);
+  return entry && names[entry.begins] ? {...entry, begins: names[entry.begins]} : entry;
+};
 /** A turn as far as its lines were read. */
 class Turn {
   constructor(id, startedAt) { this.id = id; this.startedAt = this.endedAt = startedAt; this.end = null; }
@@ -34,9 +39,11 @@ class Turn {
  * @param {string | null} path
  * @param {{from?: string, direction?: 'forward' | 'backward', limit?: number}} page
  * @param {{turn: string, id: string, name: string, input: object, time: number}[]} running  tools that have not ended: they follow the last page
+ * @param {Record<string, string>} names  as in state.compactions
  * @returns {Promise<{items: object[], turns: Turn[], before: string | null, after: string}>}
  */
-export const readHistory = (path, session, {from = 'end', direction = from === 'end' ? 'backward' : 'forward', limit = 50}, running = []) => reading(path, async file => {
+export const readHistory = (path, session, {from = 'end', direction = from === 'end' ? 'backward' : 'forward', limit = 50}, running = [], names = {}) => reading(path, async file => {
+  const meaning = reader(names);
   const at = from === 'start' ? 0 : from === 'end' ? file.size : await decode(session, from, file);
   const forward = direction === 'forward', page = [], calls = new Map();
   const learn = entry => { for (const c of entry.calls ?? []) calls.set(c.id, c); };
@@ -95,19 +102,37 @@ export const readHistory = (path, session, {from = 'end', direction = from === '
     before: forward ? (from === 'start' || at === 0 ? null : encode(session, at)) : more ? encode(session, first) : null, after: encode(session, last)};
 });
 
+/** The line that begins a turn, or undefined. */
+async function beginning(file, id, names) {
+  const meaning = reader(names), own = Object.keys(names).find(k => names[k] === id) ?? id;
+  for await (const found of file.containing(JSON.stringify(own))) if (meaning(found.line)?.begins === id) return found;
+}
 /** One turn, or null when the file does not have it. */
-export const readTurn = (path, id) => reading(path, async file => {
-  for await (const {line, start} of file.containing(JSON.stringify(id))) {
-    if (meaning(line)?.begins !== id) continue;
-    let turn = null;
-    for await (const next of file.forward(start)) {
-      const entry = meaning(next.line);
-      if (!entry) continue;
-      if (turn && entry.begins !== undefined) break;
-      turn ??= new Turn(id, entry.time);
-      turn.add(entry);
-    }
-    return turn;
+export const readTurn = (path, id, names = {}) => reading(path, async file => {
+  const meaning = reader(names), found = await beginning(file, id, names);
+  if (!found) return null;
+  let turn = null;
+  for await (const next of file.forward(found.start)) {
+    const entry = meaning(next.line);
+    if (!entry) continue;
+    if (turn && entry.begins !== undefined) break;
+    turn ??= new Turn(id, entry.time);
+    turn.add(entry);
   }
-  return null;
+  return turn;
+});
+
+/** The size without a line that is half written. */
+export const wholeSize = path => reading(path, async file => file.size);
+/**
+ * For a copy up to a turn, or before one: the first line that it leaves out.
+ * @param {{upTo?: string, before?: string}} part
+ * @returns {Promise<{size: number, before?: string} | null>} size: of the whole lines; null when there is no such turn
+ */
+export const cutOf = (path, {upTo, before}, names = {}) => reading(path, async file => {
+  const cut = ({line}) => ({size: file.size, before: JSON.parse(line).uuid}), found = await beginning(file, upTo ?? before, names);
+  if (!found) return null;
+  if (before) return cut(found);
+  for await (const next of file.forward(found.end)) if (meaningOf(next.line)?.begins !== undefined) return cut(next);
+  return {size: file.size};
 });

@@ -4,7 +4,7 @@
 
 - Instructions are `AGENTS.md` of every folder from the root of the repository to `cwd`, `CLAUDE.md` where it is missing, at most 32 KiB together. They go into the system prompt before the instructions of the settings.
 - Skills are copies of `SKILL.md` in the folder of the session. The other files stay in the project: the copy names their place, and `${CLAUDE_SKILL_DIR}` is replaced with it. Commands inside a skill (`!`) are not run.
-- A process that runs keeps what it was started with. After 10 idle minutes the next message starts a new one.
+- A process that runs keeps what it was started with. After 5 idle minutes the next message starts a new one.
 - The skills that come with the program are off: they configure Claude Code itself or act outside of the lease.
 
 **MCP servers live in the process of the APP** (`src/mcp.mjs`, on `mcp` of the kit). The SDK carries their messages through the pipe of the program. So a lease without a network needs no opening, the program sees neither addresses nor tokens, and nothing in the sandbox can use a connection in its place.

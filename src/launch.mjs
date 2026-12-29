@@ -61,3 +61,7 @@ export function launch({lease, session, cwd = '/tmp', args, home, login, tools, 
     ...Object.entries({...environment, ...proxy, ...env}).flatMap(([k, v]) => ['--env', `${k}=${v}`]),
     '/bin/sh', '-c', `${bridge}cd "$1" && shift && exec "$@"`, 'sh', cwd, `${PLACE}/bin/claude`, ...args]};
 }
+
+/** The same beside this APP, for a task without a lease. Such a process must have no tools of its own. */
+export const launchAlone = ({args, home, login, cwd, env = {}, binary = claudeBinary()}) => ({command: binary, args, cwd,
+  env: {...environment, HOME: cwd, PATH: cwd, SHELL: '/bin/sh', CLAUDE_CODE_SHELL: '/bin/sh', CLAUDE_CONFIG_DIR: home, CLAUDE_SECURESTORAGE_CONFIG_DIR: login, ...env}});

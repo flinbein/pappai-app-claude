@@ -9,6 +9,7 @@
 - **A tool stands where its result is.** A follower that asks from its last cursor thus gets every tool when it ends. Tools that still run follow the last page.
 - A tool that was cut off together with the process has no result and is not shown. Its turn is `interrupted` or `failed`.
 - An error of the model is an assistant line with `isApiErrorMessage`. A turn without any end was interrupted, or, when the index says so, cut.
+- A compaction that was asked for is a turn; its ID is in [state.compactions](copies-and-tasks.md).
 - Shown are messages, names of tools, changed files and compactions; not thoughts, commands, outputs, summaries or what a subagent said.
 - Messages that a person took back in the terminal with a rewind stay in the history.
 

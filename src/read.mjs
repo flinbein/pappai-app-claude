@@ -31,11 +31,11 @@ export function createReads({index, transcript, running = () => [], usage: used 
       return {...summary(row), settings: row.settings, ...(forkedFrom ? {forkedFrom} : {}), lease: row.lease, ...(tokens ? {usage: {tokens, ...(window ? {window} : {})}} : {}), size: size(row), mcp};
     },
     async history(row, page) {
-      const {turns, ...answer} = await readHistory(transcript(row.session), row.session, page, running(row.session));
+      const {turns, ...answer} = await readHistory(transcript(row.session), row.session, page, running(row.session), row.state.compactions);
       return {...answer, turns: Object.fromEntries(turns.map(t => [t.id, describe(row, t)]))};
     },
     async turn(row, id) {
-      const found = await readTurn(transcript(row.session), id);
+      const found = await readTurn(transcript(row.session), id, row.state.compactions);
       if (found) { const state = describe(row, found); return {turn: id, ...state, ...(state.status === 'completed' && found.end.output !== undefined ? {output: found.end.output} : {})}; }
       // The program has not written the message yet, or died before it did.
       if (row.turn === id) return {turn: id, state: 'working'};

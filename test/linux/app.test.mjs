@@ -102,3 +102,23 @@ test('the project is read with the rights of the lease, not of the APP', async t
   assert.match((await c.run(session, `sh cat ${c.project}/.claude/skills/bake/oven.txt`)).output, /HOT/);
   for (const s of SECRETS) assert.ok(!JSON.stringify(w.provider.requests).includes(s));
 });
+
+test('forks, compactions, summaries and tasks through the methods of the APP', async t => {
+  const w = await world(t, PLAIN), main = await w.main(), c = await w.caller('c', main, {network: true}), session = await c.create(), folder = join(w.dir, 'main', '.pappai-claude', main, 'sessions');
+  const {turn} = await c.run(session, 'the word is QUINCE');
+  const fork = (await c.call('agent.session.fork', {session, turn})).session;
+  assert.equal((await c.run(fork, 'sh echo forked > f.txt; cat f.txt')).output.trim(), 'got: forked');
+  assert.match(JSON.stringify(w.provider.requests.at(-1).messages), /QUINCE/);
+  assert.equal((await c.call('agent.session.get', {session: fork})).forkedFrom, session);
+  assert.equal((await c.call('agent.session.handoff', {session})).output, 'ok');
+  assert.equal(w.provider.requests.at(-1).tools?.length ?? 0, 0);
+  const done = await c.call('agent.session.compact', {session});
+  await until('the compaction', () => c.events('agent.session.turn').some(e => e.data.turn === done.turn && e.data.status === 'completed'));
+  assert.equal((await c.call('agent.session.turn.get', {session, turn: done.turn})).status, 'completed');
+  assert.equal((await c.call('agent.execute', {lease: c.lease, input: 'sh cat f.txt', settings: {cwd: c.project}})).output.trim(), 'got: forked');
+  // Without a lease the program runs beside the APP and must have no hands there.
+  const {output} = await c.call('agent.execute', {input: `sh cat ${w.dir}/main/.pappai-claude/${main}/claude/.credentials.json # without tools`});
+  assert.match(output, /No such tool|not (found|available|enabled)/i);
+  for (const s of SECRETS) assert.ok(!JSON.stringify(w.provider.requests).includes(s));
+  assert.deepEqual(readdirSync(folder).sort(), [session, fork].sort());
+});

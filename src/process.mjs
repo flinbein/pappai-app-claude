@@ -3,22 +3,23 @@ import { spawn } from 'node:child_process';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { claudeBinary, settings as rules } from './launch.mjs';
 
-/** A message for the program. verbatimPrompts keeps its text from being taken for a command. */
-const messageOf = (uuid, content) => ({type: 'user', uuid, parent_tool_use_id: null, message: {role: 'user', content}});
+/** A message for the program. client_composed keeps its text from being taken for a command. */
+const messageOf = (uuid, content, composed = true) => ({type: 'user', uuid, ...(composed ? {client_composed: true} : {}), parent_tool_use_id: null, message: {role: 'user', content}});
 
 export class ClaudeProcess {
   #query; #waiting = []; #wake = null; #child = null; #errors = ''; #ended = Promise.withResolvers(); #closed = false;
 
   /**
-   * @param {{session: string, resume: boolean, model?: string, effort?: string, instructions?: string, network: boolean, mcpServers?: object, launch(args: string[]): {command: string, args: string[], cwd?: string, env?: object},
+   * @param {{session: string, resume: boolean, model?: string, effort?: string, instructions?: string, network: boolean, mcpServers?: object, tools?: string[], schema?: object, launch(args: string[]): {command: string, args: string[], cwd?: string, env?: object},
    *   on: {message(m: object): void, ended(reason: string): void}, onSpawn?(child: import('node:child_process').ChildProcess): void}} options
-   *   on.ended: the process is gone, although nobody closed it
+   *   tools: those of the program, all without it; schema: of the result; on.ended: the process is gone, although nobody closed it
    */
-  constructor({session, resume, model, effort, instructions, network, mcpServers = {}, launch, on, onSpawn}) {
+  constructor({session, resume, model, effort, instructions, network, mcpServers = {}, tools, schema, launch, on, onSpawn}) {
     this.#query = query({prompt: this.#input(), options: {
       ...(resume ? {resume: session} : {sessionId: session}), ...(model ? {model} : {}), ...(effort ? {effort} : {}),
       systemPrompt: {type: 'preset', preset: 'claude_code', snapshot: false, ...(instructions ? {append: instructions} : {})},
-      settings: rules({network, mcp: Object.keys(mcpServers)}), mcpServers, settingSources: ['user'], strictMcpConfig: true, verbatimPrompts: true, permissionMode: 'dontAsk',
+      settings: rules({network, mcp: Object.keys(mcpServers)}), mcpServers, settingSources: ['user'], strictMcpConfig: true, permissionMode: 'dontAsk',
+      ...(tools ? {tools} : {}), ...(schema ? {outputFormat: {type: 'json_schema', schema}} : {}),
       pathToClaudeCodeExecutable: claudeBinary(), env: {},
       spawnClaudeCodeProcess: ({args}) => {
         const {command, args: all, cwd, env} = launch(args);
@@ -54,6 +55,8 @@ export class ClaudeProcess {
   }
 
   send(uuid, content) { this.#waiting.push(messageOf(uuid, content)); this.#wake?.(); }
+  /** A command of the program itself, such as /compact. */
+  command(uuid, text) { this.#waiting.push(messageOf(uuid, text, false)); this.#wake?.(); }
   /** Returns the messages that the program would still take up after this. */
   async interrupt() { return (await this.#query.interrupt())?.still_queued ?? []; }
   /** The size of the context window, as the program counts it. */
