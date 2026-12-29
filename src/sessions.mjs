@@ -1,0 +1,342 @@
+// The sessions of the account at work. A turn has the ID of the message that began it. Each session has a folder of its
+// own, and a process only while it works and a little longer.
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, readdirSync, statSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { sessionSettings } from '@flinbein/pappai-agent-kit/config';
+import { MethodError } from '@flinbein/pappai-agent-kit/runtime';
+import { serviceInstructions } from './instructions.mjs';
+import { ClaudeProcess } from './process.mjs';
+
+const CHANGED_MS = 150, PREVIEW = 200;
+export const RESTARTED = 'The application restarted during the turn';
+const itemsOf = input => typeof input === 'string' ? [{type: 'text', text: input}] : input;
+const previewOf = input => [...itemsOf(input).map(i => i.text ?? '').join(' ').trim().replace(/\s+/g, ' ')].slice(0, PREVIEW).join('') || 'Image';
+/** A message of the API, from a text or the items {type: 'text', text} and {type: 'image', url} with a data URL. */
+export function contentOf(input) {
+  return itemsOf(input).map(item => {
+    if (item.type === 'text') return {type: 'text', text: item.text};
+    const [, media_type, data] = /^data:(image\/(?:png|jpeg|gif|webp));base64,(.+)$/s.exec(item.url ?? '') ?? [];
+    if (!data) throw new MethodError('invalid_input', 'An image must be a data URL with PNG, JPEG, GIF or WebP', {path: '/input'});
+    return {type: 'image', source: {type: 'base64', media_type, data}};
+  });
+}
+
+export class Sessions {
+  #o; #live = new Map(); #queues = new Map(); #stopped = false;
+  // The lease that a window lends to an unbound session, while the window is open.
+  #lent = new Map();
+
+  /**
+   * @param {object} options
+   * @param {string} options.home  the folder of the APP; a session lives in sessions/ID
+   * @param {() => {maxSessionSize: number, maxActiveTurns: number}} options.limits
+   * @param {(of: {owner: string | null, lessor: string | null}, name: string, data: object) => void} options.publish
+   * @param {(lease: string) => Promise<void>} options.readLease  throws lease_revoked or lease_suspended
+   * @param {(lease: string) => Promise<boolean>} options.network  whether the lease has the network
+   * @param {(of: {lease: string, session: string, folder: string, cwd: string, network: boolean, args: string[]}) => {command: string, args: string[], cwd?: string, env?: object}} options.launch
+   */
+  constructor(options) { this.#o = {idleMs: 5 * 60_000, onExpired: () => {}, log: m => console.error(m), ...options}; }
+
+  get loaded() { return this.#live.size; }
+  /** Tools that have not ended: {turn, id, name, input}. */
+  running(session) { return [...this.#live.get(session)?.running.values() ?? []]; }
+  /** {tokens, window} after the last answer of the model, also inside a turn; null when there is no process. */
+  usage(session) { return this.#live.get(session)?.usage ?? null; }
+
+  folder(session) { return join(this.#o.home, 'sessions', session); }
+  /** The file with the history; null before the first message. */
+  transcript(session) {
+    const projects = join(this.folder(session), 'projects');
+    let folders = [];
+    try { folders = readdirSync(projects); } catch { /* nothing was said yet */ }
+    for (const name of folders) { const path = join(projects, name, `${session}.jsonl`); try { statSync(path); return path; } catch { /* another folder */ } }
+    return null;
+  }
+
+  #queue(session, run) {
+    const next = (this.#queues.get(session) ?? Promise.resolve()).then(run);
+    const settled = next.catch(() => {}).then(() => { if (this.#queues.get(session) === settled) this.#queues.delete(session); });
+    this.#queues.set(session, settled);
+    return next;
+  }
+  #publish(live, name, data) { this.#o.publish(live, name, {session: live.session, ...data}); }
+  #changed(live) { live.timer ??= setTimeout(() => this.#flush(live), CHANGED_MS); }
+  #flush(live) {
+    if (!live.timer) return;
+    clearTimeout(live.timer);
+    live.timer = null;
+    this.#publish(live, 'session.changed', {});
+  }
+
+  // ---- What the process says
+
+  #heard(live, m) {
+    if (m.type === 'result') { this.#result(live, m); return; }
+    if (m.type !== 'assistant' && m.type !== 'user') return;
+    // What a subagent does belongs to the tool that started it.
+    if (m.parent_tool_use_id) return;
+    const content = Array.isArray(m.message.content) ? m.message.content : [];
+    if (m.type === 'assistant') {
+      if (m.error === 'authentication_failed') live.expired = true;
+      const {input_tokens: a = 0, cache_creation_input_tokens: b = 0, cache_read_input_tokens: c = 0, output_tokens: d = 0} = m.message.usage ?? {};
+      if (a + b + c) live.usage = {tokens: (a ?? 0) + (b ?? 0) + (c ?? 0) + (d ?? 0), window: live.usage?.window ?? null};
+      for (const {type, id, name, input} of content) if (type === 'tool_use') live.running.set(id, {turn: live.turn?.id, id, name, input});
+    } else for (const {type, tool_use_id: id} of content) if (type === 'tool_result') live.running.delete(id);
+    this.#changed(live);
+  }
+
+  #result(live, m) {
+    // Nobody waits for it: a process that begins or was interrupted between turns.
+    if (!live.turn) return;
+    const {turn} = live, failed = m.subtype !== 'success' || m.is_error;
+    // A message that came too late for this turn begins the next one.
+    const taken = m.user_message_uuids, late = taken && !turn.stop ? turn.messages.filter(id => !taken.includes(id)) : [];
+    this.#measure(live);
+    if (live.expired) { live.expired = false; this.#o.onExpired(); }
+    this.#finish(live, turn.stop ? {turn: turn.id, status: 'interrupted'}
+      : failed ? {turn: turn.id, status: 'failed', error: m.errors?.join('; ') || m.result || m.subtype}
+        : {turn: turn.id, status: 'completed', ...(m.result ? {output: m.result} : {})});
+    if (late.length) this.#begin(live, late);
+  }
+  /** The program knows the window only while it runs; the count of the tokens comes with every answer. */
+  #measure(live) {
+    if (!live.usage || live.usage.window) return;
+    live.process.window().then(window => {
+      if (!window || this.#live.get(live.session) !== live) return;
+      live.usage = {...live.usage, window};
+      this.#keepUsage(live);
+    }).catch(() => {});
+  }
+  #keepUsage(live) {
+    const row = this.#o.index.get(live.session);
+    if (row && live.usage) this.#o.index.update(live.session, {state: {...row.state, usage: live.usage}});
+  }
+  /** The process died. */
+  #ended(live, reason) {
+    if (this.#live.get(live.session) === live) this.#live.delete(live.session);
+    clearTimeout(live.idle);
+    if (!live.turn) return;
+    if (live.turn.stop) this.#finish(live, {turn: live.turn.id, status: 'interrupted'});
+    else { this.#o.log(`the process of session ${live.session} ended: ${reason}`); this.#cut(live, `Claude Code ended during the turn${reason ? `: ${reason}` : ''}`); }
+  }
+
+  // ---- Turns
+
+  #begin(live, messages) {
+    const [id] = messages;
+    live.turn = {id, messages, stop: false, done: Promise.withResolvers()};
+    clearTimeout(live.idle);
+    this.#o.index.update(live.session, {turn: id, updatedAt: Date.now()});
+    this.#publish(live, 'session.turn', {turn: id, state: 'working'});
+  }
+  #cut(live, error) {
+    this.#o.index.cut(live.session);
+    this.#finish(live, {turn: live.turn.id, status: 'failed', error});
+  }
+  #finish(live, result) {
+    const {done} = live.turn;
+    live.turn = null; live.last = result;
+    live.running.clear();
+    const row = this.#o.index.get(live.session);
+    if (row) this.#o.index.update(live.session, {turn: null, updatedAt: Date.now(), state: {...row.state, lastTurn: result.turn, ...(live.usage ? {usage: live.usage} : {})}});
+    this.#changed(live);
+    this.#flush(live);
+    const {turn, status, error} = result;
+    this.#publish(live, 'session.turn', {turn, state: 'ended', status, ...(error !== undefined ? {error} : {})});
+    this.#publish(live, 'session.turn.output', result);
+    done.resolve(result);
+    this.#rest(live);
+  }
+  /** At the start: turns that ran when the APP died. */
+  recover() {
+    for (const row of this.#o.index.working()) {
+      const data = {session: row.session, turn: row.turn, status: 'failed', error: RESTARTED};
+      this.#o.index.cut(row.session);
+      this.#o.index.update(row.session, {state: {...row.state, lastTurn: row.turn}});
+      this.#o.publish(row, 'session.turn', {...data, state: 'ended'});
+      this.#o.publish(row, 'session.turn.output', data);
+    }
+  }
+  /** The result of a turn that was sent here and has not been followed by another one. */
+  async wait(session, turn) {
+    const live = this.#live.get(session);
+    if (live?.turn?.id === turn) return live.turn.done.promise;
+    if (live?.last?.turn === turn) return live.last;
+    throw new MethodError('agent.turn_not_found', 'The turn does not run');
+  }
+
+  // ---- Processes
+
+  #rest(live) {
+    clearTimeout(live.idle);
+    live.idle = setTimeout(() => void this.#queue(live.session, () => { if (!live.turn && this.#live.get(live.session) === live) return this.#unload(live); }).catch(() => {}), this.#o.idleMs);
+    live.idle.unref();
+  }
+  async #unload(live) {
+    clearTimeout(live.idle);
+    this.#flush(live);
+    if (this.#live.get(live.session) === live) this.#live.delete(live.session);
+    await live.process.close();
+  }
+  /** The process of a session, started again when what it was started with has changed. */
+  async #load(row, access) {
+    if (JSON.stringify(row.state.access) !== JSON.stringify(access)) { row = {...row, state: {...row.state, access}}; this.#o.index.update(row.session, {state: row.state}); }
+    const {session, owner, lessor, settings} = row, lease = this.#leaseOf(row), network = await this.#o.network(lease);
+    const made = JSON.stringify([settings, access, network]);
+    let live = this.#live.get(session);
+    if (live && live.made === made) return live;
+    if (live) await this.#unload(live);
+    this.#running();
+    live = {session, owner, lessor, made, turn: null, last: live?.last ?? null, running: new Map(), timer: null, idle: null, expired: false, usage: live?.usage ? {...live.usage, window: null} : null, process: null};
+    const folder = this.folder(session);
+    mkdirSync(folder, {recursive: true, mode: 0o700});
+    live.process = new ClaudeProcess({session, resume: this.transcript(session) !== null, model: settings.model, effort: settings.effort, network, onSpawn: this.#o.onSpawn,
+      instructions: [serviceInstructions({pappai: access.pappai, mcp: access.mcp.length > 0}), settings.instructions].filter(Boolean).join('\n\n'),
+      launch: args => this.#o.launch({lease, session, folder, cwd: settings.cwd ?? '/tmp', network, args}),
+      on: {message: m => this.#heard(live, m), ended: reason => this.#ended(live, reason)}});
+    this.#live.set(session, live);
+    return live;
+  }
+
+  // ---- What the callers ask for
+
+  #running() { if (this.#stopped) throw new MethodError('account_unavailable', 'This APP does not hold its account any more'); }
+  #free() { if ([...this.#live.values()].filter(l => l.turn).length >= this.#o.limits().maxActiveTurns) throw new MethodError('agent.busy', 'Too many turns run in this account'); }
+  #row(session) {
+    const row = this.#o.index.get(session);
+    if (!row) throw new MethodError('agent.session_not_found', 'No such session');
+    return row;
+  }
+
+  /** lent: a session without a lease of its own, already open in the window that lends this one. */
+  async create({owner = null, lessor = null, lease: own, lent, title = null, settings, access}) {
+    this.#running();
+    const lease = own ?? lent, session = randomUUID();
+    await this.#o.readLease(lease);
+    this.#o.index.add({session, owner, lessor: own ? lessor : null, lease: own ?? null, mcpLease: access.mcpLease, title, settings, state: {access}});
+    if (!own) this.#lent.set(session, lent);
+    // The lease may have been closed before the index knew the session.
+    try { await this.#o.readLease(lease); } catch (e) {
+      if (e.code === 'lease_revoked') { this.#lent.delete(session); this.#o.index.remove(session); throw e; }
+    }
+    this.#o.publish(this.#row(session), 'sessions.changed', {session, change: 'created'});
+    return {session, mcp: []};
+  }
+
+  send({session}, message) { return this.#queue(session, () => this.#send(session, message)); }
+  async #send(session, {input, turn, access, clientId}) {
+    const row = this.#row(session), content = contentOf(input), id = clientId ?? randomUUID();
+    await this.#o.readLease(this.#leaseOf(row));
+    let live = this.#live.get(session);
+    if (turn !== undefined && turn !== 'new' && live?.turn?.id !== turn) throw new MethodError('agent.turn_ended', 'The turn has ended');
+    if (live?.turn) {
+      if (turn === 'new') throw new MethodError('agent.busy', 'A turn is running', {turn: live.turn.id});
+      // After an interruption the program would begin with this at once; it belongs to the next turn.
+      if (live.turn.stop) await live.turn.done.promise;
+      else { live.turn.messages.push(id); live.process.send(id, content); return {turn: live.turn.id, started: false}; }
+    }
+    const path = this.transcript(session);
+    if (path && statSync(path).size >= this.#o.limits().maxSessionSize) throw new MethodError('agent.session_too_large', 'The session is too large. Start a new one from agent.session.handoff');
+    this.#free();
+    live = await this.#load(row, access);
+    // Others may have begun while the process was made.
+    this.#free();
+    this.#begin(live, [id]);
+    live.process.send(id, content);
+    if (row.preview === null) this.#o.index.update(session, {preview: previewOf(input)});
+    return {turn: id, started: true};
+  }
+
+  async run(row, {timeoutMs, signal, ...message}) {
+    const {turn} = await this.send(row, message);
+    const done = this.wait(row.session, turn);
+    let timer;
+    const limits = [done];
+    if (timeoutMs) limits.push(new Promise(r => { timer = setTimeout(r, timeoutMs, {turn, status: 'working'}); }));
+    if (signal) limits.push(new Promise(r => signal.addEventListener('abort', () => r({turn, status: 'working'}), {once: true})));
+    try { return await Promise.race(limits); } finally { clearTimeout(timer); }
+  }
+
+  /** Asks the turn to end. Messages that wait in it are dropped with it. */
+  async interrupt({session}) {
+    const live = this.#live.get(session);
+    if (!live?.turn || live.turn.stop) return;
+    const {turn} = live;
+    turn.stop = true;
+    let left;
+    try { left = await live.process.interrupt(); } catch { return; /* it has just ended, and that ends the turn */ }
+    // The program would go on with them in a turn that nobody asked for.
+    if (left.length && this.#live.get(session) === live) {
+      this.#live.delete(session);
+      await live.process.close();
+      if (live.turn === turn) this.#finish(live, {turn: turn.id, status: 'interrupted'});
+      clearTimeout(live.idle);
+    }
+  }
+
+  async rename({session}, title) {
+    this.#o.index.update(session, {title});
+    this.#o.publish(this.#row(session), 'sessions.changed', {session, change: 'updated'});
+  }
+  /** The next turn takes them from the index. */
+  async set({session, settings: old}, settings) {
+    this.#o.index.update(session, {settings: sessionSettings(old, settings)});
+    this.#o.publish(this.#row(session), 'sessions.changed', {session, change: 'updated'});
+  }
+
+  /** Ends the turn and the process. */
+  async #halt(live) {
+    if (live.turn) {
+      const {done} = live.turn;
+      let timer;
+      void this.interrupt(live);
+      await Promise.race([done.promise, new Promise(r => { timer = setTimeout(r, 3000); })]);
+      clearTimeout(timer);
+      if (live.turn) this.#finish(live, {turn: live.turn.id, status: 'interrupted'});
+    }
+    await this.#unload(live);
+  }
+  delete({session}, still = () => true) {
+    return this.#queue(session, async () => {
+      const row = this.#o.index.get(session), live = this.#live.get(session);
+      if (!row || !still()) return;
+      if (live) await this.#halt(live);
+      this.#lent.delete(session);
+      this.#o.index.remove(session);
+      this.#o.publish(row, 'sessions.changed', {session, change: 'deleted'});
+      await this.#clear(session);
+    });
+  }
+  async #clear(session) { await rm(this.folder(session), {recursive: true, force: true, maxRetries: 5, retryDelay: 100}).catch(e => this.#o.log(`the folder of a deleted session stays: ${e.code}`)); }
+  /** At the start: folders of sessions that the index does not know. */
+  async sweep() {
+    let names = [];
+    try { names = readdirSync(join(this.#o.home, 'sessions')); } catch { /* none yet */ }
+    for (const name of names) if (!this.#o.index.get(name)) await this.#clear(name);
+  }
+
+  // ---- Leases
+
+  /** With what a session works: its own lease, or the one that the window with an unbound session lends. */
+  #leaseOf({session, lease}) {
+    const works = lease ?? this.#lent.get(session);
+    if (!works) throw new MethodError('lease_required', 'This session has no lease of its own. It works only in a terminal that was opened with your permissions');
+    return works;
+  }
+  async sweepUnbound(days) {
+    for (const row of this.#o.index.unbound(Date.now() - days * 864e5)) await this.delete(row, () => !this.#lent.has(row.session));
+  }
+  async leaseClosed(lease) { await Promise.all(this.#o.index.byLease(lease).map(row => this.delete(row))); }
+  async leaseSuspended(lease) { await Promise.all(this.#o.index.byLease(lease).map(row => this.interrupt(row))); }
+
+  /** finish: the APP goes on without its account, so the turns end now. Otherwise the next start tells their end. */
+  async stop({finish = false} = {}) {
+    this.#stopped = true;
+    const all = [...this.#live.values()];
+    if (finish) for (const live of all) if (live.turn) this.#cut(live, RESTARTED);
+    for (const live of all) { clearTimeout(live.timer); clearTimeout(live.idle); }
+    await Promise.all(all.map(live => live.process.close()));
+  }
+}
