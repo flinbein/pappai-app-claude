@@ -6,6 +6,7 @@ import { MethodError } from '@flinbein/pappai-agent-kit/runtime';
 import { SessionIndex, learnLessors, sweepLeases } from '@flinbein/pappai-agent-kit/sessions';
 import { Account } from './account.mjs';
 import { launch } from './launch.mjs';
+import { createProject } from './project.mjs';
 import { createReads } from './read.mjs';
 import { Sessions } from './sessions.mjs';
 import { writeTools } from './tools.mjs';
@@ -36,7 +37,7 @@ export async function startBackend({runtime, home, version, publish, limits, onS
     }
     if (data.suspended) throw new MethodError('lease_suspended', 'The lease of the session is suspended');
   };
-  const sessions = new Sessions({home, index, limits, publish, readLease, network: leaseNetwork, onExpired: () => account.expired(), log,
+  const sessions = new Sessions({home, index, limits, publish, readLease, network: leaseNetwork, project: createProject(), onExpired: () => account.expired(), log,
     launch: ({lease, session, folder, cwd, network, args}) => launch({lease, session, cwd, args, home: folder, login, tools, ...(network ? {} : {tunnel: net}), env})});
   account.onChange(onStatus);
   // The end of a turn is told to the owner of its session.

@@ -5,7 +5,8 @@ import { createRequire } from 'node:module';
 import { dirname } from 'node:path';
 
 const PLACE = '/run/claude';
-export const HOME = `${PLACE}/home`, LOGIN = `${PLACE}/login`, PLUGINS = `${PLACE}/plugins`, TOOLS = `${PLACE}/tools`;
+export const HOME = `${PLACE}/home`, LOGIN = `${PLACE}/login`, TOOLS = `${PLACE}/tools`;
+const TOOL_MS = 3600_000;
 const SOCKET = `${PLACE}/net/model.sock`, PORT = 3129;
 
 /** The program that comes with the SDK, unchanged. */
@@ -29,7 +30,7 @@ export function settings({network, mcp = []}) {
       // /proc leads to the same files by other names.
       deny: [`Read(/${PLACE}/**)`, `Edit(/${PLACE}/**)`, 'Read(//proc/**)', 'Edit(//proc/**)', ...REMOVED, ...(network ? [] : WEB)],
     },
-    disableAllHooks: true, disableSkillShellExecution: true, disableClaudeAiConnectors: true, syncClaudeAiSkills: false, syncClaudeAiPlugins: false,
+    disableAllHooks: true, disableSkillShellExecution: true, disableBundledSkills: true, skillOverrides: {'plugin-authoring': 'off'}, disableClaudeAiConnectors: true, syncClaudeAiSkills: false, syncClaudeAiPlugins: false,
     disableArtifact: true, autoMemoryEnabled: false,
   };
 }
@@ -41,20 +42,22 @@ export const environment = {
   PATH: TOOLS, SHELL: `${TOOLS}/bash`, CLAUDE_CODE_SHELL: `${TOOLS}/bash`,
   // A command that outlives the turn would keep the turn open.
   CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1',
+  // A tool may wait for a person who chooses a file.
+  MCP_TOOL_TIMEOUT: String(TOOL_MS), CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT: String(TOOL_MS), CLAUDE_CODE_SDK_MCP_TOOL_IDLE_TIMEOUT: String(TOOL_MS),
   DISABLE_AUTOUPDATER: '1', DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1',
 };
 
 /**
  * The command that starts `claude` with these arguments.
- * @param {{lease: string, session: string, cwd?: string, args: string[], home: string, login: string, tools: string, plugins?: string, tunnel?: string, tty?: boolean, env?: object, binary?: string}} options
- *   home: the folder of the session; login: the folder with the sign-in; tools: the folder of writeTools; plugins: skills to read; tunnel: the folder of the socket of openTunnel, for a lease without network
+ * @param {{lease: string, session: string, cwd?: string, args: string[], home: string, login: string, tools: string, tunnel?: string, tty?: boolean, env?: object, binary?: string}} options
+ *   home: the folder of the session; login: the folder with the sign-in; tools: the folder of writeTools; tunnel: the folder of the socket of openTunnel, for a lease without network
  */
-export function launch({lease, session, cwd = '/tmp', args, home, login, tools, plugins, tunnel, tty = false, env = {}, binary = claudeBinary()}) {
+export function launch({lease, session, cwd = '/tmp', args, home, login, tools, tunnel, tty = false, env = {}, binary = claudeBinary()}) {
   const lend = (from, to, mode) => ['--forward-holder', `${from}:${to}:${mode}`];
   const proxy = tunnel ? {HTTPS_PROXY: `http://127.0.0.1:${PORT}`, HTTP_PROXY: `http://127.0.0.1:${PORT}`} : {};
   const bridge = tunnel ? `: "$(${process.execPath} ${TOOLS}/bridge.mjs ${PORT} ${SOCKET} 3>&1 >/dev/null &)"; ` : '';
   return {command: 'pappai', args: ['--as', lease, '--tag', `session=${session}`, 'run', '--rpc', ...(tty ? ['--tty'] : []),
-    ...lend(dirname(binary), `${PLACE}/bin`, 'ro'), ...lend(home, HOME, 'rw'), ...lend(login, LOGIN, 'rw'), ...lend(tools, TOOLS, 'ro'), ...(plugins ? lend(plugins, PLUGINS, 'ro') : []), ...(tunnel ? lend(tunnel, `${PLACE}/net`, 'ro') : []),
+    ...lend(dirname(binary), `${PLACE}/bin`, 'ro'), ...lend(home, HOME, 'rw'), ...lend(login, LOGIN, 'rw'), ...lend(tools, TOOLS, 'ro'), ...(tunnel ? lend(tunnel, `${PLACE}/net`, 'ro') : []),
     ...Object.entries({...environment, ...proxy, ...env}).flatMap(([k, v]) => ['--env', `${k}=${v}`]),
     '/bin/sh', '-c', `${bridge}cd "$1" && shift && exec "$@"`, 'sh', cwd, `${PLACE}/bin/claude`, ...args]};
 }

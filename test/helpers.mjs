@@ -19,7 +19,7 @@ export const access = {mcpLease: null, mcp: [], pappai: false};
 
 /** What a person said last, without what the program adds. */
 export const said = request => request.messages.slice(request.messages.findLastIndex(m => m.role === 'assistant') + 1).filter(m => m.role === 'user').flatMap(m => typeof m.content === 'string' ? [{type: 'text', text: m.content}] : m.content);
-/** "sh COMMAND" runs a command, "wait" does not answer until provider.go(), anything else is repeated. */
+/** "sh COMMAND" runs a command, "tool NAME JSON" uses a tool, "wait" does not answer until provider.go(), anything else is repeated. */
 export function answers(provider) {
   const gate = {waiting: 0};
   provider.go = () => { gate.open?.resolve(); gate.open = null; };
@@ -29,6 +29,7 @@ export function answers(provider) {
     const texts = blocks.filter(b => b.type === 'text' && !b.text.startsWith('<system-reminder>')).map(b => b.text);
     if (result) return {text: `ran:${typeof result.content === 'string' ? result.content : result.content.map(c => c.text).join('')}`};
     const text = texts.join('|');
+    if (text.startsWith('tool ')) { const [, name, input] = text.match(/^tool (\S+) (.*)$/s); return {call: {name, input: JSON.parse(input)}}; }
     if (text.startsWith('sh ')) return {call: {name: 'Bash', input: {command: text.slice(3), description: 'test'}}};
     if (texts.at(-1).startsWith('fail')) return {status: 400, message: 'the model refused'};
     if (text.startsWith('wait')) { gate.open ??= Promise.withResolvers(); await gate.open.promise; }

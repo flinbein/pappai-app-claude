@@ -60,7 +60,9 @@ export async function world(t, {answer, plain = false} = {}) {
     const home = join(dir, 'holder');
     mkdirSync(join(home, 'login'), {recursive: true});
     writeFileSync(join(home, 'login', '.credentials.json'), CREDENTIALS(), {mode: 0o600});
-    const id = await w.app({handlers: {main: {run: {command: process.execPath, args: ['--no-warnings', `${PKGS}/tests/holder.mjs`]}, persistent: true, concurrency: 16}}, features: {'probe.turn': {type: 'method', handler: 'main', description: 'x', timeoutMs: null}}},
+    const id = await w.app({handlers: {main: {run: {command: process.execPath, args: ['--no-warnings', `${PKGS}/tests/holder.mjs`]}, persistent: true, concurrency: 16},
+      window: {run: {command: process.execPath, args: ['--no-warnings', `${PKGS}/tests/holder.mjs`], env: {AGENT_INPUT: {$: 'input', json: true}, AGENT_CALL: {$: 'call', json: true}}}, timeoutMs: null}}, features: {'probe.turn': {type: 'method', handler: 'main', description: 'x', timeoutMs: null},
+      'probe.window': {type: 'method', handler: 'window', description: 'x', timeoutMs: null, streams: {terminal: 'required'}, lease: 'optional'}}},
       {permissions: [{network: true}], files: {open: [], keys: {code: key('/pkgs', 'R'), home: key(`/data/${basename(dir)}/holder`, 'RW')}}});
     apps.push(id);
     /** Turns of one session. */
@@ -72,7 +74,9 @@ export async function world(t, {answer, plain = false} = {}) {
       if (!r.results.length) console.error('model saw', provider.seen, r.errors);
       return {...r, session, texts: r.results.map(x => x.text ?? JSON.stringify(x))};
     };
-    return {id, home, turns};
+    /** The input of the same turns for a call of probe.window by somebody without a network. */
+    const input = (prompts, session = randomUUID()) => ({session, prompts, network: false, cwd: '/tmp', home: join(home, 'sessions', session), login: join(home, 'login'), port: provider.port, model: `https://model.test:${provider.port}`, pappai: true});
+    return {id, home, turns, input};
   };
   const caller = async (name, app, {network = false} = {}) => {
     const project = join(dir, name);

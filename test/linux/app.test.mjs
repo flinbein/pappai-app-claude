@@ -1,6 +1,6 @@
 // The whole APP as installed, in the real sandboxes.
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SECRETS, sleep, test, until, world } from './claude-world.ts';
 
@@ -77,4 +77,28 @@ test('sessions outlive a restart of the APP; those of a lease that went meanwhil
   await until('the end of the old turn', () => c.events('agent.session.turn.output').some(e => e.data.turn === turn && e.data.status === 'failed'));
   assert.equal((await c.run(kept, 'sh echo again')).status, 'completed');
   assert.equal((await d.raw('agent.session.get', {session: gone})).error.code, 'agent.session_not_found');
+});
+
+test('the tools of pappai work with the rights of the lease; files are not exchanged without a window', async t => {
+  const w = await world(t, PLAIN), main = await w.main(), c = await w.caller('c', main, {network: true}), session = await c.create();
+  const {output} = await c.run(session, 'tool mcp__pappai__pappai_me {}');
+  assert.ok(output.includes(c.lease) && output.includes(session), output);
+  const names = w.provider.requests.at(-1).tools.map(x => x.name);
+  assert.ok(names.includes('mcp__pappai__pappai_call'), names.join());
+  assert.ok(!/send_file|request_file/.test(JSON.stringify(w.provider.requests)));
+  assert.match((await c.run(session, 'sh echo x > r.txt; pappai download r.txt; pappai upload in.txt')).output, /only in a terminal/);
+});
+
+test('the project is read with the rights of the lease, not of the APP', async t => {
+  const w = await world(t, PLAIN), main = await w.main(), c = await w.caller('c', main, {network: true}), own = join(w.dir, 'main', '.pappai-claude', main, 'claude', '.credentials.json');
+  mkdirSync(join(c.project, '.claude', 'skills', 'bake'), {recursive: true});
+  writeFileSync(join(c.project, '.claude', 'skills', 'bake', 'SKILL.md'), '---\nname: bake\ndescription: How to bake\n---\nSee ${CLAUDE_SKILL_DIR}/oven.txt\n');
+  writeFileSync(join(c.project, '.claude', 'skills', 'bake', 'oven.txt'), 'HOT\n');
+  symlinkSync(own, join(c.project, 'AGENTS.md'));
+  symlinkSync(join(w.dir, 'main', '.pappai-claude', main), join(c.project, '.claude', 'skills', 'evil'));
+  const session = await c.create();
+  assert.match((await c.run(session, 'tool Skill {"skill":"bake"}')).status, /completed/);
+  assert.ok(JSON.stringify(w.provider.requests).includes(`See ${c.project}/.claude/skills/bake/oven.txt`));
+  assert.match((await c.run(session, `sh cat ${c.project}/.claude/skills/bake/oven.txt`)).output, /HOT/);
+  for (const s of SECRETS) assert.ok(!JSON.stringify(w.provider.requests).includes(s));
 });

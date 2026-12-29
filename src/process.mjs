@@ -10,15 +10,15 @@ export class ClaudeProcess {
   #query; #waiting = []; #wake = null; #child = null; #errors = ''; #ended = Promise.withResolvers(); #closed = false;
 
   /**
-   * @param {{session: string, resume: boolean, model?: string, effort?: string, instructions?: string, network: boolean, launch(args: string[]): {command: string, args: string[], cwd?: string, env?: object},
+   * @param {{session: string, resume: boolean, model?: string, effort?: string, instructions?: string, network: boolean, mcpServers?: object, launch(args: string[]): {command: string, args: string[], cwd?: string, env?: object},
    *   on: {message(m: object): void, ended(reason: string): void}, onSpawn?(child: import('node:child_process').ChildProcess): void}} options
    *   on.ended: the process is gone, although nobody closed it
    */
-  constructor({session, resume, model, effort, instructions, network, launch, on, onSpawn}) {
+  constructor({session, resume, model, effort, instructions, network, mcpServers = {}, launch, on, onSpawn}) {
     this.#query = query({prompt: this.#input(), options: {
       ...(resume ? {resume: session} : {sessionId: session}), ...(model ? {model} : {}), ...(effort ? {effort} : {}),
       systemPrompt: {type: 'preset', preset: 'claude_code', snapshot: false, ...(instructions ? {append: instructions} : {})},
-      settings: rules({network}), settingSources: ['user'], strictMcpConfig: true, verbatimPrompts: true, permissionMode: 'dontAsk',
+      settings: rules({network, mcp: Object.keys(mcpServers)}), mcpServers, settingSources: ['user'], strictMcpConfig: true, verbatimPrompts: true, permissionMode: 'dontAsk',
       pathToClaudeCodeExecutable: claudeBinary(), env: {},
       spawnClaudeCodeProcess: ({args}) => {
         const {command, args: all, cwd, env} = launch(args);

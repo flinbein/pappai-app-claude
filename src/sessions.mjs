@@ -5,11 +5,14 @@ import { mkdirSync, readdirSync, statSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { sessionSettings } from '@flinbein/pappai-agent-kit/config';
+import { openServers } from '@flinbein/pappai-agent-kit/mcp';
 import { MethodError } from '@flinbein/pappai-agent-kit/runtime';
 import { serviceInstructions } from './instructions.mjs';
+import { sdkServers } from './mcp.mjs';
 import { ClaudeProcess } from './process.mjs';
 
-const CHANGED_MS = 150, PREVIEW = 200;
+const NO_PROJECT = {check: async () => [], prepare: async () => ''};
+const READY_MS = 10_000, CHANGED_MS = 150, PREVIEW = 200;
 export const RESTARTED = 'The application restarted during the turn';
 const itemsOf = input => typeof input === 'string' ? [{type: 'text', text: input}] : input;
 const previewOf = input => [...itemsOf(input).map(i => i.text ?? '').join(' ').trim().replace(/\s+/g, ' ')].slice(0, PREVIEW).join('') || 'Image';
@@ -36,8 +39,10 @@ export class Sessions {
    * @param {(lease: string) => Promise<void>} options.readLease  throws lease_revoked or lease_suspended
    * @param {(lease: string) => Promise<boolean>} options.network  whether processes of the lease have the network
    * @param {(of: {lease: string, session: string, folder: string, cwd: string, network: boolean, args: string[]}) => {command: string, args: string[], cwd?: string, env?: object}} options.launch
+   * @param {ReturnType<typeof import('./project.mjs').createProject>} [options.project]
+   * @param {Function} [options.connect]  that of openServers
    */
-  constructor(options) { this.#o = {idleMs: 5 * 60_000, onExpired: () => {}, log: m => console.error(m), ...options}; }
+  constructor(options) { this.#o = {project: NO_PROJECT, idleMs: 5 * 60_000, onExpired: () => {}, log: m => console.error(m), ...options}; }
 
   get loaded() { return this.#live.size; }
   /** Tools that have not ended: {turn, id, name, input, time}. */
@@ -117,6 +122,7 @@ export class Sessions {
   #ended(live, reason) {
     if (this.#live.get(live.session) === live) this.#live.delete(live.session);
     clearTimeout(live.idle);
+    live.link.close();
     if (!live.turn) return;
     if (live.turn.stop) this.#finish(live, {turn: live.turn.id, status: 'interrupted'});
     else { this.#o.log(`the process of session ${live.session} ended: ${reason}`); this.#cut(live, `Claude Code ended during the turn${reason ? `: ${reason}` : ''}`); }
@@ -179,6 +185,12 @@ export class Sessions {
     this.#flush(live);
     if (this.#live.get(live.session) === live) this.#live.delete(live.session);
     await live.process.close();
+    live.link.close();
+  }
+  #open({session, lease, access, names}) {
+    const link = openServers({lease, mcpLease: access.mcpLease, mcp: access.mcp, pappai: access.pappai, names, connect: this.#o.connect, log: this.#o.log});
+    link.bind(session);
+    return link;
   }
   /** The process of a session, started again when what it was started with has changed. */
   async #load(row, access) {
@@ -187,13 +199,23 @@ export class Sessions {
     let live = this.#live.get(session);
     if (live && live.made === made) return live;
     if (live) await this.#unload(live);
-    const network = await this.#o.network(lease);
-    this.#running();
-    live = {session, owner, lessor, made, turn: null, last: live?.last ?? null, running: new Map(), timer: null, idle: null, expired: false, usage: live?.usage ? {...live.usage, window: null} : null, process: null};
     const folder = this.folder(session);
     mkdirSync(folder, {recursive: true, mode: 0o700});
-    live.process = new ClaudeProcess({session, resume: this.transcript(session) !== null, model: settings.model, effort: settings.effort, network, onSpawn: this.#o.onSpawn,
-      instructions: [serviceInstructions({pappai: access.pappai, mcp: access.mcp.length > 0}), settings.instructions].filter(Boolean).join('\n\n'),
+    const link = this.#open({session, lease, access, names: row.state.names});
+    try {
+      const [network, project, mcp] = await Promise.all([this.#o.network(lease), this.#o.project.prepare({lease, settings, folder}), link.probe(),
+        ...link.servers.filter(s => !s.node).map(s => s.upstream.probe(READY_MS))]);
+      this.#running();
+      this.#remember(session, {mcp, names: link.names});
+      return this.#start({row, lease, made, folder, network, project, link, last: live?.last, usage: live?.usage});
+    } catch (e) { link.close(); throw e; }
+  }
+  #remember(session, state) { const row = this.#o.index.get(session); if (row) this.#o.index.update(session, {state: {...row.state, ...state}}); }
+  #start({row: {session, owner, lessor, settings, state: {access}}, lease, made, folder, network, project, link, last = null, usage}) {
+    const {mcpServers, retry} = sdkServers(link.servers);
+    const live = {session, owner, lessor, made, link, retry, turn: null, last, running: new Map(), timer: null, idle: null, expired: false, usage: usage ? {...usage, window: null} : null, process: null};
+    live.process = new ClaudeProcess({session, resume: this.transcript(session) !== null, model: settings.model, effort: settings.effort, network, mcpServers, onSpawn: this.#o.onSpawn,
+      instructions: [serviceInstructions({pappai: access.pappai, mcp: access.mcp.length > 0}), project, settings.instructions].filter(Boolean).join('\n\n'),
       launch: args => this.#o.launch({lease, session, folder, cwd: settings.cwd ?? '/tmp', network, args}),
       on: {message: m => this.#heard(live, m), ended: reason => this.#ended(live, reason)}});
     this.#live.set(session, live);
@@ -211,18 +233,24 @@ export class Sessions {
   }
 
   /** lent: a session without a lease of its own, already open in the window that lends this one. */
-  async create({owner = null, lessor = null, lease: own, lent, title = null, settings, access}) {
+  async create({owner = null, lessor = null, lease: own, lent, title = null, settings, access, strict = false}) {
     this.#running();
     const lease = own ?? lent, session = randomUUID();
     await this.#o.readLease(lease);
-    this.#o.index.add({session, owner, lessor: own ? lessor : null, lease: own ?? null, mcpLease: access.mcpLease, title, settings, state: {access}});
+    const link = this.#open({session, lease, access: {...access, pappai: false}});
+    let warnings, mcp;
+    try { [warnings, mcp] = await Promise.all([this.#o.project.check({lease, settings}), link.probe()]); } finally { link.close(); }
+    const missing = mcp.filter(m => !m.ok);
+    if (strict && missing.length) throw new MethodError('mcp_unavailable', `MCP connections are not available: ${missing.map(m => m.node).join(', ')}`, {mcp: missing.map(({node, error}) => ({node, ...error}))});
+    this.#running();
+    this.#o.index.add({session, owner, lessor: own ? lessor : null, lease: own ?? null, mcpLease: access.mcpLease, title, settings, state: {access, mcp, names: link.names}});
     if (!own) this.#lent.set(session, lent);
     // The lease may have been closed before the index knew the session.
     try { await this.#o.readLease(lease); } catch (e) {
       if (e.code === 'lease_revoked') { this.#lent.delete(session); this.#o.index.remove(session); throw e; }
     }
     this.#o.publish(this.#row(session), 'sessions.changed', {session, change: 'created'});
-    return {session, mcp: []};
+    return {session, mcp, ...(warnings.length ? {warnings} : {})};
   }
 
   send({session}, message) { return this.#queue(session, () => this.#send(session, message)); }
@@ -245,6 +273,7 @@ export class Sessions {
     this.#free();
     this.#begin(live, [id]);
     live.process.send(id, content);
+    void live.retry();
     if (row.preview === null) this.#o.index.update(session, {preview: previewOf(input)});
     return {turn: id, started: true};
   }
@@ -271,6 +300,7 @@ export class Sessions {
     if (left.length && this.#live.get(session) === live) {
       this.#live.delete(session);
       await live.process.close();
+      live.link.close();
       if (live.turn === turn) this.#finish(live, {turn: turn.id, status: 'interrupted'});
       clearTimeout(live.idle);
     }
@@ -337,6 +367,6 @@ export class Sessions {
     const all = [...this.#live.values()];
     if (finish) for (const live of all) if (live.turn) this.#cut(live, RESTARTED);
     for (const live of all) { clearTimeout(live.timer); clearTimeout(live.idle); }
-    await Promise.all(all.map(live => live.process.close()));
+    await Promise.all(all.map(async live => { await live.process.close(); live.link.close(); }));
   }
 }
