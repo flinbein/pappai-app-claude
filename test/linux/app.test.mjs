@@ -1,6 +1,6 @@
 // The whole APP as installed, in the real sandboxes.
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SECRETS, sleep, test, until, world } from './claude-world.ts';
 
@@ -29,10 +29,11 @@ test('a session from its start to its end', async t => {
 test('nothing of the APP is seen from a session', async t => {
   const w = await world(t, PLAIN), main = await w.main(), c = await w.caller('c', main, {network: true}), secret = join(w.dir, 'main', '.pappai-claude', main);
   const session = await c.create();
-  // By its name the rules of the program refuse the folder before the command runs.
-  const {output} = await c.run(session, `sh P=/run; ls -R ${secret} $P/claude; cat ${secret}/claude/.credentials.json; env; ls /workspace; true`);
+  // The rules of the program refuse a command that names the folder. A script shows what the sandbox itself has.
+  writeFileSync(join(c.project, 'look.sh'), `ls -R ${secret} /run/claude; cat ${secret}/claude/.credentials.json /run/claude/login/.credentials.json; env; ls /workspace; find / -name .credentials.json -o -name sessions.sqlite 2>/dev/null; true`);
+  const {output} = await c.run(session, 'sh sh look.sh');
   assert.ok(output.includes('CLAUDECODE=1'), output);
-  assert.ok(!/sessions\.sqlite|pkgs|CLAUDE_CONFIG_DIR|ANTHROPIC/.test(output), output);
+  assert.ok(!/\/sessions\.sqlite|pkgs|CLAUDE_CONFIG_DIR|ANTHROPIC|login:$/m.test(output), output);
   for (const s of SECRETS) assert.ok(!JSON.stringify(w.provider.requests).includes(s));
 });
 
