@@ -76,6 +76,8 @@ export function launch({lease, session, cwd = '/tmp', args, home, login, tools, 
   const lend = (from, to, mode) => ['--forward-holder', `${from}:${to}:${mode}`];
   const proxy = tunnel ? {HTTPS_PROXY: `http://127.0.0.1:${PORT}`, HTTP_PROXY: `http://127.0.0.1:${PORT}`} : {};
   const own = {...environment, ...(window ? WINDOW_ENVIRONMENT : {}), ...proxy, ...env};
+  // Without telemetry the program does not learn which features it may use, and the preview of images is one of them.
+  if (window) delete own.DISABLE_TELEMETRY;
   const bridge = tunnel ? `: "$(${process.execPath} ${TOOLS}/bridge.mjs ${PORT} ${SOCKET} 3>&1 >/dev/null &)"; ` : '';
   return {command: 'pappai', args: ['--as', lease, '--tag', `session=${session}`, 'run', '--rpc', ...(window ? ['--tty'] : []),
     ...lend(dirname(binary), `${PLACE}/bin`, 'ro'), ...lend(home, HOME, 'rw'), ...lend(login, LOGIN, 'rw'), ...lend(tools, TOOLS, 'ro'), ...(tunnel ? lend(tunnel, `${PLACE}/net`, 'ro') : []), ...(window ? lend(window, WINDOW, 'ro') : []),

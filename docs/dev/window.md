@@ -12,6 +12,8 @@
 
 **Connections go through sockets.** A lease may have no network, and the servers live in the APP. `claude` starts `pipe.mjs` for each server, which passes the messages to a socket in `/run/claude/window`. The sockets are under `/tmp`, because the path of a socket may have only 107 bytes.
 
+**Images.** The program previews an attached image when the cursor stands on `[Image #1]`. It needs a terminal with the images of kitty placed with characters, `CLAUDE_CODE_FORCE_TERMINAL_IMAGES`, the full screen of `CLAUDE_CODE_NO_FLICKER`, and a feature flag that Anthropic serves. `DISABLE_TELEMETRY` also stops the flags, so a window runs without it and sends the usual telemetry of Claude Code; work through the methods sends none.
+
 ## The sign-in in a window
 
 The sign-in is in the sandbox, so nothing that the person or the owner of the lease chooses may run beside it:
