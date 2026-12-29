@@ -49,7 +49,7 @@ export async function startBackend({runtime, home, version, publish, limits, onS
   const daily = setInterval(sweepUnbound, 24 * 60 * 60_000);
   daily.unref();
   return {
-    account, index, sessions, reads: createReads({index, transcript: s => sessions.transcript(s), usage: s => sessions.usage(s)}),
+    account, index, sessions, reads: createReads({index, transcript: s => sessions.transcript(s), running: s => sessions.running(s), usage: s => sessions.usage(s)}),
     status: async () => ({...await account.status(), version}),
     models: () => account.models(),
     async stop(options) { clearInterval(daily); await sessions.stop(options); await tunnel.close(); index.close(); },

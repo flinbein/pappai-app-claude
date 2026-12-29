@@ -20,6 +20,9 @@ test('a session from its start to its end', async t => {
   const got = await c.call('agent.session.get', {session});
   assert.deepEqual([got.title, got.turn.state, got.lease], ['Work', 'ended', c.lease]);
   assert.ok(got.size > 0 && got.usage.tokens > 0, JSON.stringify(got));
+  const {items, turns} = await c.call('agent.session.history', {session});
+  assert.deepEqual(items.map(i => [i.kind, i.role ?? i.name, i.turn, i.status]), [['message', 'user', turn, 'completed'], ['tool', 'Bash', turn, 'completed'], ['message', 'assistant', turn, 'completed']]);
+  assert.deepEqual([turns[turn].status, (await c.call('agent.session.turn.get', {session, turn})).output], ['completed', data.output]);
   assert.equal((await w.owner.call(main, 'agent.session.get', {session})).error.code, 'agent.session_not_found');
   await c.call('agent.session.delete', {session});
   await until('the news', () => c.events('agent.sessions.changed').some(e => e.data.change === 'deleted'));

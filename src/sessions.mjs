@@ -40,7 +40,7 @@ export class Sessions {
   constructor(options) { this.#o = {idleMs: 5 * 60_000, onExpired: () => {}, log: m => console.error(m), ...options}; }
 
   get loaded() { return this.#live.size; }
-  /** Tools that have not ended: {turn, id, name, input}. */
+  /** Tools that have not ended: {turn, id, name, input, time}. */
   running(session) { return [...this.#live.get(session)?.running.values() ?? []]; }
   /** {tokens, window} after the last answer of the model, also inside a turn; null when there is no process. */
   usage(session) { return this.#live.get(session)?.usage ?? null; }
@@ -82,7 +82,7 @@ export class Sessions {
       if (m.error === 'authentication_failed') live.expired = true;
       const {input_tokens: a = 0, cache_creation_input_tokens: b = 0, cache_read_input_tokens: c = 0, output_tokens: d = 0} = m.message.usage ?? {};
       if (a + b + c) live.usage = {tokens: (a ?? 0) + (b ?? 0) + (c ?? 0) + (d ?? 0), window: live.usage?.window ?? null};
-      for (const {type, id, name, input} of content) if (type === 'tool_use') live.running.set(id, {turn: live.turn?.id, id, name, input});
+      for (const {type, id, name, input} of content) if (type === 'tool_use') live.running.set(id, {turn: live.turn?.id, id, name, input, time: Date.now()});
     } else for (const {type, tool_use_id: id} of content) if (type === 'tool_result') live.running.delete(id);
     this.#changed(live);
   }

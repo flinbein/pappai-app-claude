@@ -82,7 +82,7 @@ export async function world(t, {answer, plain = false} = {}) {
     const {id: lease} = must(await c.call(`${id}/+`, '$.new.lease', {name: 'session', to: [app], delegate: 1, exec: true, rpc: [], files: true}));
     must(await c.req('subscriptions.add', {subscriptions: [{id: 's', node: app}]}));
     const raw = (method, input = {}) => c.call(app, method, input), call = async (method, input) => must(await raw(method, input));
-    return {id, project, lease, network, raw, call, events: name => c.out.filter(m => m.method === '$.event' && (!name || m.params.name === name)).map(m => m.params),
+    return {id, project, lease, network, conn: c, raw, call, events: name => c.out.filter(m => m.method === '$.event' && (!name || m.params.name === name)).map(m => m.params),
       create: async (input = {}) => (await call('agent.session.create', {lease, settings: {cwd: project}, ...input})).session, run: (session, input) => call('agent.session.run', {session, input})};
   };
   return {...w, dir, provider, must, own, main, holder, caller};
