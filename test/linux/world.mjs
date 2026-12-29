@@ -1,5 +1,6 @@
 // People with folders who lend them to an APP, in a real controller, with a stand-in for the model.
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
@@ -13,10 +14,13 @@ const [shard, shards] = (process.env.SHARD ?? '1/1').split('/').map(Number);
 let count = 0;
 export const test = (name, ...rest) => { if (count++ % shards === shard - 1) nodeTest(name, ...rest); };
 export const PKGS = '/workspace/pkgs', SECRETS = ['SECRET-ACCESS-7', 'SECRET-REFRESH-7'];
+const CREDENTIALS = () => JSON.stringify({claudeAiOauth: {accessToken: SECRETS[0], refreshToken: SECRETS[1], expiresAt: Date.now() + 8 * 3600_000, scopes: ['user:inference', 'user:profile'], subscriptionType: 'pro'}});
 export const sleep = ms => new Promise(r => setTimeout(r, ms));
+export async function until(what, fn, ms = 15_000) { for (const end = Date.now() + ms; Date.now() < end; await sleep(20)) { const v = await fn(); if (v) return v; } throw new Error(`timeout: ${what}`); }
 const key = (path, access) => ({origin: '~', key: 'workspace', path, access});
 
-export async function world(t, {answer} = {}) {
+/** plain: the model without TLS, for the whole APP, whose processes do not know the certificate. */
+export async function world(t, {answer, plain = false} = {}) {
   const w = appWorld(), dir = mkdtempSync('/workspace/data/test-');
   chmodSync(dir, 0o755);
   // "sh COMMAND", "read PATH", "tool NAME JSON" make the model call a tool; then it answers with what the tool gave.
@@ -30,16 +34,32 @@ export async function world(t, {answer} = {}) {
     if (text.startsWith('read ')) return {call: {name: 'Read', input: {file_path: text.slice(5)}}};
     if (text.startsWith('tool ')) { const [, name, input] = text.match(/^tool (\S+) (.*)$/s); return {call: {name, input: JSON.parse(input)}}; }
     return {text: 'ok'};
-  }), {tls: {key: readFileSync(`${PKGS}/tests/key.pem`), cert: readFileSync(`${PKGS}/tests/cert.pem`)}});
+  }), plain ? {} : {tls: {key: readFileSync(`${PKGS}/tests/key.pem`), cert: readFileSync(`${PKGS}/tests/cert.pem`)}});
   mkdirSync('/run/pappai-admin', {recursive: true});
   const server = await listenAdminSocket('/run/pappai-admin/rpc.sock', w.ctx), apps = [];
   t.after(async () => { for (const id of apps) { try { w.ctx.apps.stop(id); } catch { /* stopped */ } } w.stopAll(); server.close(); await sleep(300); });
   const must = r => { assert.ok(r && !r.error, JSON.stringify(r?.error ?? 'no answer')); return r.result; };
 
+  const own = async (node, method, input = {}) => must(await w.owner.call(node, method, input));
+  /** The APP of the package with an account of its own. */
+  const main = async (name = 'main') => {
+    mkdirSync(join(dir, name));
+    const id = w.ctx.tree.create('~', 'app', {name, permissions: [{network: true}, {node: '.', events: ['agent.status.changed', 'account.**']}, {node: true, lease: true}], files: {open: [], keys: {code: key('/pkgs', 'R'), home: key(`/data/${basename(dir)}/${name}`, 'RW')}},
+      env: {vars: {HOME: [{$key: 'home'}], ANTHROPIC_BASE_URL: provider.url}}}).id;
+    apps.push(id);
+    const login = join(dir, name, '.pappai-claude', id, 'claude');
+    mkdirSync(login, {recursive: true});
+    writeFileSync(join(login, '.credentials.json'), CREDENTIALS(), {mode: 0o600});
+    const setup = await new Promise(resolve => execFile('pappai', ['setup', id, '--', 'node', `${PKGS}/node_modules/@flinbein/pappai-app-claude/bin/setup.mjs`], (e, out, err) => resolve({code: e ? e.code : 0, err})));
+    assert.equal(setup.code, 0, setup.err);
+    await own(id, '$.lifecycle.start');
+    await own(id, 'agent.config.set', {config: {account: 'self', defaults: {model: 'claude-haiku-5-5'}}});
+    return id;
+  };
   const holder = async () => {
     const home = join(dir, 'holder');
     mkdirSync(join(home, 'login'), {recursive: true});
-    writeFileSync(join(home, 'login', '.credentials.json'), JSON.stringify({claudeAiOauth: {accessToken: SECRETS[0], refreshToken: SECRETS[1], expiresAt: Date.now() + 8 * 3600_000, scopes: ['user:inference', 'user:profile'], subscriptionType: 'pro'}}), {mode: 0o600});
+    writeFileSync(join(home, 'login', '.credentials.json'), CREDENTIALS(), {mode: 0o600});
     const id = await w.app({handlers: {main: {run: {command: process.execPath, args: ['--no-warnings', `${PKGS}/tests/holder.mjs`]}, persistent: true, concurrency: 16}}, features: {'probe.turn': {type: 'method', handler: 'main', description: 'x', timeoutMs: null}}},
       {permissions: [{network: true}], files: {open: [], keys: {code: key('/pkgs', 'R'), home: key(`/data/${basename(dir)}/holder`, 'RW')}}});
     apps.push(id);
@@ -57,9 +77,13 @@ export async function world(t, {answer} = {}) {
   const caller = async (name, app, {network = false} = {}) => {
     const project = join(dir, name);
     mkdirSync(project);
-    const id = w.ctx.tree.create('~', 'user', {name, account: name, permissions: [{node: app, lease: true}, ...(network ? [{network: true}] : [])], files: {open: true, keys: {project: key(`/data/${basename(dir)}/${name}`, 'RW')}}}).id;
-    const {id: lease} = must(await w.open(id).call(`${id}/+`, '$.new.lease', {name: 'session', to: [app], delegate: 1, exec: true, rpc: [], files: true}));
-    return {id, project, lease, network};
+    const id = w.ctx.tree.create('~', 'user', {name, account: name, permissions: [{node: app, methods: ['agent.**', 'claude.terminal'], events: 'agent.**', lease: true}, ...(network ? [{network: true}] : [])], files: {open: true, keys: {project: key(`/data/${basename(dir)}/${name}`, 'RW')}}}).id;
+    const c = w.open(id);
+    const {id: lease} = must(await c.call(`${id}/+`, '$.new.lease', {name: 'session', to: [app], delegate: 1, exec: true, rpc: [], files: true}));
+    must(await c.req('subscriptions.add', {subscriptions: [{id: 's', node: app}]}));
+    const raw = (method, input = {}) => c.call(app, method, input), call = async (method, input) => must(await raw(method, input));
+    return {id, project, lease, network, raw, call, events: name => c.out.filter(m => m.method === '$.event' && (!name || m.params.name === name)).map(m => m.params),
+      create: async (input = {}) => (await call('agent.session.create', {lease, settings: {cwd: project}, ...input})).session, run: (session, input) => call('agent.session.run', {session, input})};
   };
-  return {...w, dir, provider, must, holder, caller};
+  return {...w, dir, provider, must, own, main, holder, caller};
 }

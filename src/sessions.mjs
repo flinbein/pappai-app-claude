@@ -34,7 +34,7 @@ export class Sessions {
    * @param {() => {maxSessionSize: number, maxActiveTurns: number}} options.limits
    * @param {(of: {owner: string | null, lessor: string | null}, name: string, data: object) => void} options.publish
    * @param {(lease: string) => Promise<void>} options.readLease  throws lease_revoked or lease_suspended
-   * @param {(lease: string) => Promise<boolean>} options.network  whether the lease has the network
+   * @param {(lease: string) => Promise<boolean>} options.network  whether processes of the lease have the network
    * @param {(of: {lease: string, session: string, folder: string, cwd: string, network: boolean, args: string[]}) => {command: string, args: string[], cwd?: string, env?: object}} options.launch
    */
   constructor(options) { this.#o = {idleMs: 5 * 60_000, onExpired: () => {}, log: m => console.error(m), ...options}; }
@@ -183,11 +183,11 @@ export class Sessions {
   /** The process of a session, started again when what it was started with has changed. */
   async #load(row, access) {
     if (JSON.stringify(row.state.access) !== JSON.stringify(access)) { row = {...row, state: {...row.state, access}}; this.#o.index.update(row.session, {state: row.state}); }
-    const {session, owner, lessor, settings} = row, lease = this.#leaseOf(row), network = await this.#o.network(lease);
-    const made = JSON.stringify([settings, access, network]);
+    const {session, owner, lessor, settings} = row, lease = this.#leaseOf(row), made = JSON.stringify([settings, access]);
     let live = this.#live.get(session);
     if (live && live.made === made) return live;
     if (live) await this.#unload(live);
+    const network = await this.#o.network(lease);
     this.#running();
     live = {session, owner, lessor, made, turn: null, last: live?.last ?? null, running: new Map(), timer: null, idle: null, expired: false, usage: live?.usage ? {...live.usage, window: null} : null, process: null};
     const folder = this.folder(session);

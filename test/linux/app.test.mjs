@@ -1,0 +1,76 @@
+// The whole APP as installed, in the real sandboxes.
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { SECRETS, sleep, test, until, world } from './claude-world.ts';
+
+const PLAIN = {plain: true};
+
+test('a session from its start to its end', async t => {
+  const w = await world(t, PLAIN), main = await w.main(), c = await w.caller('c', main, {network: true});
+  const status = await w.own(main, 'agent.status');
+  assert.deepEqual([status.provider.name, status.account.mode, status.account.state, status.account.plan], ['claude', 'self', 'ok', 'pro']);
+  const session = await c.create({title: 'Work'});
+  const {turn, started} = await c.call('agent.session.send', {session, input: 'sh echo hello > out.txt; pwd; pappai me'});
+  assert.equal(started, true);
+  const {data} = await until('the result', () => c.events('agent.session.turn.output')[0]);
+  assert.deepEqual([data.session, data.turn, data.status], [session, turn, 'completed'], JSON.stringify(data));
+  assert.equal(readFileSync(join(c.project, 'out.txt'), 'utf8'), 'hello\n');
+  assert.ok(data.output.includes(c.project) && data.output.includes(session) && data.output.includes(c.lease), data.output);
+  const got = await c.call('agent.session.get', {session});
+  assert.deepEqual([got.title, got.turn.state, got.lease], ['Work', 'ended', c.lease]);
+  assert.ok(got.size > 0 && got.usage.tokens > 0, JSON.stringify(got));
+  assert.equal((await w.owner.call(main, 'agent.session.get', {session})).error.code, 'agent.session_not_found');
+  await c.call('agent.session.delete', {session});
+  await until('the news', () => c.events('agent.sessions.changed').some(e => e.data.change === 'deleted'));
+  assert.deepEqual(readdirSync(join(w.dir, 'main', '.pappai-claude', main, 'sessions')), []);
+});
+
+test('nothing of the APP is seen from a session', async t => {
+  const w = await world(t, PLAIN), main = await w.main(), c = await w.caller('c', main, {network: true}), secret = join(w.dir, 'main', '.pappai-claude', main);
+  const session = await c.create();
+  // By its name the rules of the program refuse the folder before the command runs.
+  const {output} = await c.run(session, `sh P=/run; ls -R ${secret} $P/claude; cat ${secret}/claude/.credentials.json; env; ls /workspace; true`);
+  assert.ok(output.includes('CLAUDECODE=1'), output);
+  assert.ok(!/sessions\.sqlite|pkgs|CLAUDE_CONFIG_DIR|ANTHROPIC/.test(output), output);
+  for (const s of SECRETS) assert.ok(!JSON.stringify(w.provider.requests).includes(s));
+});
+
+test('closing the lease in a turn ends the turn and deletes the session', async t => {
+  const w = await world(t, PLAIN), main = await w.main(), c = await w.caller('c', main, {network: true}), session = await c.create();
+  await c.call('agent.session.send', {session, input: 'sh touch started; sleep 30; touch late'});
+  await until('the command', () => existsSync(join(c.project, 'started')));
+  await w.own(c.lease, '$.node.delete');
+  await until('the end', () => c.events('agent.session.turn').some(e => e.data.state === 'ended'));
+  await until('the deletion', () => c.events('agent.sessions.changed').some(e => e.data.change === 'deleted'));
+  await sleep(300);
+  assert.ok(!existsSync(join(c.project, 'late')));
+  assert.deepEqual(readdirSync(join(w.dir, 'main', '.pappai-claude', main, 'sessions')), []);
+});
+
+test('a suspended lease stops the work and keeps the session', async t => {
+  const w = await world(t, PLAIN), main = await w.main(), c = await w.caller('c', main, {network: true}), session = await c.create();
+  await c.run(session, 'the word is QUINCE');
+  await c.call('agent.session.send', {session, input: 'sh touch started; sleep 30'});
+  await until('the command', () => existsSync(join(c.project, 'started')));
+  await w.own(c.lease, '$.lifecycle.stop');
+  await until('the end', () => c.events('agent.session.turn').filter(e => e.data.state === 'ended').length === 2);
+  assert.equal(c.events('agent.session.turn').at(-1).data.status, 'interrupted');
+  assert.equal((await c.raw('agent.session.send', {session, input: 'x'})).error.code, 'lease_suspended');
+  await w.own(c.lease, '$.lifecycle.start');
+  assert.equal((await c.run(session, 'sh echo again')).status, 'completed');
+  assert.match(JSON.stringify(w.provider.requests.at(-1).messages), /QUINCE/);
+});
+
+test('sessions outlive a restart of the APP; those of a lease that went meanwhile do not', async t => {
+  const w = await world(t, PLAIN), main = await w.main(), c = await w.caller('c', main, {network: true}), d = await w.caller('d', main, {network: true});
+  const [kept, gone] = [await c.create(), await d.create()];
+  const {turn} = await c.call('agent.session.send', {session: kept, input: 'sh touch started; sleep 30'});
+  await until('the command', () => existsSync(join(c.project, 'started')));
+  await w.own(main, '$.lifecycle.stop');
+  await w.own(d.lease, '$.node.delete');
+  await w.own(main, '$.lifecycle.start');
+  await until('the end of the old turn', () => c.events('agent.session.turn.output').some(e => e.data.turn === turn && e.data.status === 'failed'));
+  assert.equal((await c.run(kept, 'sh echo again')).status, 'completed');
+  assert.equal((await d.raw('agent.session.get', {session: gone})).error.code, 'agent.session_not_found');
+});

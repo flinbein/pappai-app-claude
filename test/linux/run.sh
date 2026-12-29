@@ -14,7 +14,7 @@ mv "$ctx"/flinbein-pappai-app-claude-*.tgz "$ctx/claude.tgz"
 cp -r "$here/test/linux" "$here/test/provider.mjs" "$ctx/"
 docker build -q -t pappai-test-claude -f "$ctx/linux/Dockerfile" "$ctx" >/dev/null
 shift
-[ $# -gt 0 ] || set -- sandbox
+[ $# -gt 0 ] || set -- sandbox app
 files=; for n in "$@"; do files="$files tests/claude-$n.test.ts"; done
 # No network: the sign-in is not real, and nobody outside should see it.
 # The folders of the APPs are in memory: The program waits for the disk at every write.
