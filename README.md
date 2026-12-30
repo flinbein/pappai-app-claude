@@ -45,7 +45,25 @@ The main APP needs these permissions, the last one for each profile:
 
 A running APP gets no network from a new permission: restart it after you allow `{"network": true}`.
 
-Open [`claude.terminal`](#in-the-terminal) of the main APP. Without a sign-in it opens on the page **Account**. **Sign in** runs `claude auth login` in the same window: open the address that it shows, sign in, and paste the code if it asks for one. **Sign out** keeps the sessions. There is no way to sign in without a terminal; `claude.logout` signs out.
+Open [`claude.terminal`](#in-the-terminal) of the main APP. Without a sign-in it opens on the page **Account**. **Sign in** runs `claude auth login` in the same window: open the address that it shows, sign in, and paste the code if it asks for one. **Sign out** keeps the sessions. There is no way to sign in without a terminal.
+
+### Several accounts
+
+The APP can be signed in with several Claude accounts and works with one of them. Its sessions, its profiles and their callers all use the one that is selected, and every session goes on with it.
+
+On the page **Account**, **Add an account** signs in to one more while the present one goes on working. **Use** selects an account, **Sign out** leaves only that one. The methods do the same, except for signing in:
+
+```sh
+pappai call APP claude.accounts.list
+pappai call APP claude.accounts.select '{"account": "ID_OR_EMAIL"}'
+pappai call APP claude.accounts.logout '{"account": "ID_OR_EMAIL"}'
+```
+
+- **A switch waits for the turns that run.** `select` then answers `{"state": "waiting", "turns": 2}`, and `claude.accounts.list` shows `switching` until it is done. A message to a running turn still joins it; new turns wait and run with the new account.
+- **Switch now**, or `"interrupt": true`, interrupts the running turns instead. **Stay**, or selecting the present account, takes the switch back.
+- A new turn waits up to four minutes and then fails with `agent.busy`. It is dropped when its caller leaves, or with `agent.session.interrupt`.
+- A window of Claude Code that is open keeps the account that it was opened with, and the switch does not wait for it.
+- The APP never switches by itself, also not when the limits of an account are used up.
 
 ### Add a profile
 
@@ -129,4 +147,4 @@ With `cwd` set, the agent loads instructions and skills from the root of the rep
 
 ## Develop
 
-`sh test/run.sh` runs the tests with the real Claude Code in Docker and a stand-in for Anthropic. `sh test/linux/run.sh PAPPAI_SOURCE` installs the packages in the controller's image and tests them in the real sandboxes. Both need `pappai-agent-kit` and `pappai-tui` next to this folder. Decisions are in `docs/dev`: [windows](docs/dev/window.md), [history](docs/dev/history.md), [project and tools](docs/dev/project-and-tools.md), [copies and tasks](docs/dev/copies-and-tasks.md), [timings](docs/dev/timing.md).
+`sh test/run.sh` runs the tests with the real Claude Code in Docker and a stand-in for Anthropic. `sh test/linux/run.sh PAPPAI_SOURCE` installs the packages in the controller's image and tests them in the real sandboxes. Both need `pappai-agent-kit` and `pappai-tui` next to this folder. Decisions are in `docs/dev`: [windows](docs/dev/window.md), [history](docs/dev/history.md), [project and tools](docs/dev/project-and-tools.md), [copies and tasks](docs/dev/copies-and-tasks.md), [several accounts](docs/dev/accounts.md), [timings](docs/dev/timing.md).

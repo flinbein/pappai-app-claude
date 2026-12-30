@@ -17,13 +17,10 @@ const {version} = JSON.parse(readFileSync(createRequire(import.meta.url).resolve
 // The process accepts calls before it knows itself; they wait.
 const started = Promise.withResolvers();
 started.promise.catch(() => {});
-const own = {
-  'claude.logout': async () => { if (config.get().config.account !== 'self') throw new MethodError('not_logged_in', 'This APP is not signed in'); return (await agent.local()).account.logout(); },
-};
 let agent, config, terminals;
 const names = Object.entries(manifest('', '').features).filter(([, f]) => f.type === 'method' && f.handler === 'main').map(([name]) => name);
 const runtime = createRuntime({
-  methods: Object.fromEntries(names.map(name => [name, async (input, ctx) => { await started.promise; return (own[name] ?? agent.methods[name])(input, ctx); }])),
+  methods: Object.fromEntries(names.map(name => [name, async (input, ctx) => { await started.promise; return agent.methods[name](input, ctx); }])),
   onEvent: event => void started.promise.then(() => agent.onEvent(event)),
   onError: (e, method) => log(`${method}: ${e.name} ${e.code ?? ''} ${e.message}`),
 });
@@ -35,7 +32,7 @@ try {
   accessSync(home, constants.W_OK);
   config = new ConfigStore(join(home, 'config.json'));
   agent = createAgent({
-    runtime, self, config, provider: {name: 'claude', title: 'Claude', version, exclusive: true}, log,
+    runtime, self, config, provider: {name: 'claude', title: 'Claude', version, exclusive: true, accounts: true}, log,
     startBackend: (publish, limits) => startBackend({runtime, home, version, baseUrl: process.env.ANTHROPIC_BASE_URL, publish, limits, log, onStatus: (_, {signedIn = false}) => void (signedIn ? agent.signedIn() : agent.statusChanged()).catch(e => log(e.message))}),
   });
   terminals = await serveTerminals({agent, log});

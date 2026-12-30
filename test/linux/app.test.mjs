@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { SECRETS, sleep, test, until, world } from './claude-world.ts';
+import { SECRETS, signIn, sleep, test, until, world } from './claude-world.ts';
 
 const PLAIN = {plain: true};
 
@@ -27,6 +27,32 @@ test('a session from its start to its end', async t => {
   await c.call('agent.session.delete', {session});
   await until('the news', () => c.events('agent.sessions.changed').some(e => e.data.change === 'deleted'));
   assert.deepEqual(readdirSync(join(w.dir, 'main', '.pappai-claude', main, 'sessions')), []);
+});
+
+test('two accounts: a switch waits for a turn, the sessions go on with the other one, and a sign-out leaves them', async t => {
+  const w = await world(t, PLAIN), main = await w.main(), c = await w.caller('c', main, {network: true}), session = await c.create(), home = join(w.dir, 'main', '.pappai-claude', main);
+  const accounts = (method, input) => w.own(main, `claude.accounts.${method}`, input);
+  assert.deepEqual((await accounts('list')).accounts.map(a => [a.account, a.plan, a.state, a.selected]), [['main', 'pro', 'ok', true]]);
+  // As a sign-in on the page Account leaves it.
+  await w.own(main, '$.lifecycle.stop');
+  signIn(home, 'a1', 'SECRET-ACCESS-8');
+  writeFileSync(join(home, 'accounts.json'), JSON.stringify({selected: 'main', accounts: {main: {}, a1: {}}}));
+  await w.own(main, '$.lifecycle.start');
+  await until('the APP', async () => !(await w.owner.call(main, 'claude.accounts.list')).error);
+  await c.call('agent.session.send', {session, input: 'sh sleep 2; echo QUINCE'});
+  await until('the model', () => /ACCESS-7/.test(w.provider.auth ?? ''));
+  assert.deepEqual(await accounts('select', {account: 'a1'}), {state: 'waiting', turns: 1});
+  assert.deepEqual([(await accounts('list')).switching, (await w.own(main, 'agent.status')).account.switching], [{account: 'a1', turns: 1}, {turns: 1}]);
+  const next = await c.call('agent.execute', {input: 'after', lease: c.lease});
+  assert.ok(next.output);
+  assert.match(w.provider.auth, /ACCESS-8/);
+  assert.equal(c.events('agent.session.turn.output')[0].data.status, 'completed');
+  assert.equal((await c.run(session, 'and now')).status, 'completed');
+  assert.match(JSON.stringify(w.provider.requests.at(-1).messages), /QUINCE/);
+  await accounts('logout', {account: 'main'});
+  assert.deepEqual((await accounts('list')).accounts.map(a => [a.account, a.selected]), [['a1', true]]);
+  assert.ok(!existsSync(join(home, 'claude', '.credentials.json')));
+  assert.equal((await c.run(session, 'still')).status, 'completed');
 });
 
 test('nothing of the APP is seen from a session', async t => {

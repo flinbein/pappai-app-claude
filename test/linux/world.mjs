@@ -15,6 +15,12 @@ let count = 0;
 export const test = (name, ...rest) => { if (count++ % shards === shard - 1) nodeTest(name, ...rest); };
 export const PKGS = '/workspace/pkgs', SECRETS = ['SECRET-ACCESS-7', 'SECRET-REFRESH-7'];
 const CREDENTIALS = () => JSON.stringify({claudeAiOauth: {accessToken: SECRETS[0], refreshToken: SECRETS[1], expiresAt: Date.now() + 8 * 3600_000, scopes: ['user:inference', 'user:profile'], subscriptionType: 'pro'}});
+/** The first account of an APP, or another one, as a sign-in leaves it. */
+export const signIn = (home, id, token = SECRETS[0]) => {
+  const login = id ? join(home, 'logins', id) : join(home, 'claude');
+  mkdirSync(login, {recursive: true});
+  writeFileSync(join(login, '.credentials.json'), CREDENTIALS().replace(SECRETS[0], token), {mode: 0o600});
+};
 export const sleep = ms => new Promise(r => setTimeout(r, ms));
 export async function until(what, fn, ms = 15_000) { for (const end = Date.now() + ms; Date.now() < end; await sleep(20)) { const v = await fn(); if (v) return v; } throw new Error(`timeout: ${what}`); }
 const key = (path, access) => ({origin: '~', key: 'workspace', path, access});
@@ -47,11 +53,7 @@ export async function world(t, {answer, plain = false} = {}) {
     const id = w.ctx.tree.create('~', 'app', {name, permissions, files: {open: [], keys: {code: key('/pkgs', 'R'), home: key(`/data/${basename(dir)}/${name}`, 'RW')}},
       env: {vars: {HOME: [{$key: 'home'}], ANTHROPIC_BASE_URL: provider.url}}}).id;
     apps.push(id);
-    if (signedIn) {
-      const login = join(dir, name, '.pappai-claude', id, 'claude');
-      mkdirSync(login, {recursive: true});
-      writeFileSync(join(login, '.credentials.json'), CREDENTIALS(), {mode: 0o600});
-    }
+    if (signedIn) signIn(join(dir, name, '.pappai-claude', id));
     const setup = await new Promise(resolve => execFile('pappai', ['setup', id, '--', 'node', `${PKGS}/node_modules/@flinbein/pappai-app-claude/bin/setup.mjs`], (e, out, err) => resolve({code: e ? e.code : 0, err})));
     assert.equal(setup.code, 0, setup.err);
     await own(id, '$.lifecycle.start');

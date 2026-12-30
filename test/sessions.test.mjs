@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { Gate, WAIT } from '@flinbein/pappai-agent-kit/accounts';
 import { MethodError } from '@flinbein/pappai-agent-kit/runtime';
 import { access, setup, sleep, test, until } from './helpers.mjs';
 
@@ -73,15 +74,67 @@ test('an interrupted turn ends at once, and what waited in it is not sent', asyn
   const {turn} = await w.send(row, 'sh sleep 20');
   await until('the command', () => w.sessions.running(row.session).length);
   await w.send(row, 'later');
-  const from = Date.now();
+  const from = Date.now(), end = w.sessions.wait(row.session, turn);
   await w.sessions.interrupt(row);
-  assert.deepEqual(await w.sessions.wait(row.session, turn), {turn, status: 'interrupted'});
+  assert.deepEqual(await end, {turn, status: 'interrupted'});
   assert.ok(Date.now() - from < 3000);
   await sleep(700);
   assert.equal(w.turns(row).length, 2);
   assert.equal(w.index.get(row.session).turn, null);
   assert.equal((await w.run(row, 'next')).output, 're:next');
   await w.sessions.interrupt(row);
+});
+
+/** Sessions with two accounts behind a gate. */
+async function switching(t) {
+  let account = 'main', w;
+  const gate = new Gate({turns: () => w.sessions.turns});
+  w = await setup(t, {gate, account: () => account});
+  return {...w, gate, use: async id => { await gate.idle(); account = id; gate.open(); }};
+}
+
+test('a switch of the account lets a turn end, and what comes meanwhile runs on the new one', async t => {
+  const w = await switching(t), a = await w.create(), b = await w.create();
+  const {turn} = await w.send(a, 'wait one'), end = w.sessions.wait(a.session, turn);
+  await until('the model', () => w.provider.waiting());
+  w.gate.close();
+  const used = w.use('a1'), later = [w.run(b, 'two'), w.sessions.execute({input: 'three', lease: 'L1', settings: {}, access})];
+  assert.deepEqual(await w.send(a, 'joins'), {turn, started: false});
+  await sleep(100);
+  assert.deepEqual([w.gate.count, w.started.map(s => s.account)], [1, ['main']]);
+  w.provider.go();
+  assert.equal((await end).status, 'completed');
+  await used;
+  assert.deepEqual((await Promise.all(later)).map(r => r.output), ['re:two', 're:three']);
+  await until('the first session rests', () => !w.index.get(a.session).turn);
+  // Its idle process has the former account and is replaced.
+  assert.equal((await w.run(a, 'four')).output, 're:four');
+  assert.ok(w.started.slice(1).every(s => s.account === 'a1') && w.started.at(-1).session === a.session, JSON.stringify(w.started.map(s => s.account)));
+  assert.match(JSON.stringify(w.provider.requests.at(-1).messages), /wait one/);
+});
+
+test('what waits for a switch goes with its caller, its session and an interruption', async t => {
+  const w = await switching(t), [a, b, c] = [await w.create(), await w.create(), await w.create()], abort = new AbortController();
+  w.gate.close();
+  const failed = [w.send(a, 'x', {signal: abort.signal}), w.send(b, 'x'), w.sessions.compact(c, {access})].map(p => p.then(() => 'sent', e => e.code));
+  await sleep(20);
+  abort.abort(); await w.sessions.interrupt(b); await w.sessions.delete(c);
+  assert.deepEqual(await Promise.all(failed), Array(3).fill('agent.turn_failed'));
+  w.gate.open();
+  await sleep(100);
+  assert.equal(w.started.length, 0);
+});
+
+test('a switch that does not wait interrupts turns and tasks', async t => {
+  const w = await switching(t), a = await w.create();
+  const {turn} = await w.send(a, 'wait'), end = w.sessions.wait(a.session, turn), task = w.sessions.execute({input: 'sh sleep 20', lease: 'L1', settings: {}, access}).then(() => null, e => e.code);
+  await until('both', () => w.provider.waiting() && w.provider.requests.length >= 2);
+  w.gate.close();
+  assert.equal(await w.gate.enter(() => {}), WAIT);
+  await w.sessions.interruptAll();
+  assert.deepEqual([(await end).status, await task], ['interrupted', 'agent.turn_failed']);
+  await w.gate.idle();
+  w.gate.open();
 });
 
 test('an error of the model fails the turn, and the session goes on', async t => {

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { ALL, terminal } from './claude-person.ts';
-import { PKGS, SECRETS, sleep, test, until, world } from './claude-world.ts';
+import { PKGS, SECRETS, signIn, sleep, test, until, world } from './claude-world.ts';
 
 const PLAIN = {plain: true}, NET = {network: true};
 const secret = w => { for (const s of SECRETS) assert.ok(!JSON.stringify(w.provider.requests).includes(s), 'the sign-in came to the model'); };
@@ -168,4 +168,23 @@ test('without an account the form opens the sign-in of Claude itself', async t =
   if (x.screen().includes('Press Enter')) x.type('\r');
   await x.see('Not signed in');
   assert.equal((await w.own(id, 'agent.status')).account.mode, null);
+});
+
+test('a second account is added in the terminal and used from there', async t => {
+  const w = await world(t, PLAIN), main = await w.main(), c = await w.caller('c', main, NET), x = terminal(t, c, main), home = join(w.dir, 'main', '.pappai-claude', main);
+  await x.see('New session');
+  await x.page('Account');
+  await x.see('in use');
+  await x.click('Add an account', {});
+  await x.see(/claude\.(ai|com)\/|Paste code/);
+  // The person signs in: the program leaves this file and ends.
+  signIn(home, readdirSync(join(home, 'logins'))[0], 'SECRET-ACCESS-8');
+  x.type('\x03');
+  await x.see(/Press Enter to return|Signed in\./);
+  if (x.screen().includes('Press Enter')) x.type('\r');
+  await until('both', async () => (await w.own(main, 'claude.accounts.list')).accounts.length === 2);
+  await x.see('Add an account');
+  await x.click('│ Use │', {});
+  await until('the other one', async () => (await w.own(main, 'claude.accounts.list')).accounts[1].selected);
+  await x.see('This account is in use now');
 });

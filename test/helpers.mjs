@@ -48,8 +48,8 @@ export async function setup(t, {home = mkdtempSync(join(tmpdir(), 'claude-app-')
   const index = new SessionIndex(join(home, 'sessions.sqlite')), events = [], started = [], project = mkdtempSync(join(tmpdir(), 'project-')), leases = {};
   const sessions = new Sessions({home, windows: join(home, 'windows'), index, limits: () => ({maxSessionSize: 200 * 2 ** 20, maxActiveTurns: 4, unboundDays: 30, ...limits}),
     publish: (of, name, data) => events.push({name, ...data}), readLease: async lease => { if (leases[lease]) throw leases[lease]; }, network: async () => true, log: () => {},
-    launch: ({args, cwd, session, folder}) => {
-      started.push({session, args});
+    launch: ({args, cwd, session, folder, account}) => {
+      started.push({session, args, account});
       return {command: claudeBinary(), args, cwd, env: {PATH: process.env.PATH, CLAUDE_CODE_SHELL: shell, SHELL: shell, HOME: '/tmp', CLAUDE_CONFIG_DIR: folder, CLAUDE_SECURESTORAGE_CONFIG_DIR: login, ANTHROPIC_BASE_URL: provider.url, DISABLE_AUTOUPDATER: '1', CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1', DISABLE_TELEMETRY: '1'}};
     }, ...options});
   t.after(() => sessions.stop());

@@ -8,6 +8,7 @@ import { copyTranscriptForFork } from '@anthropic-ai/claude-agent-sdk';
 import { sessionSettings } from '@flinbein/pappai-agent-kit/config';
 import { HANDOFF, serviceInstructions } from '@flinbein/pappai-agent-kit/instructions';
 import { openServers } from '@flinbein/pappai-agent-kit/mcp';
+import { Gate } from '@flinbein/pappai-agent-kit/accounts';
 import { MethodError } from '@flinbein/pappai-agent-kit/runtime';
 import { inUse } from '@flinbein/pappai-agent-kit/agent';
 import { cutOf, learn, tokensOf, wholeSize } from './history.mjs';
@@ -52,13 +53,17 @@ export class Sessions {
    * @param {(lease: string) => Promise<void>} options.readLease  throws lease_revoked or lease_suspended
    * @param {(lease: string) => Promise<boolean>} options.network  whether processes of the lease have the network
    * @param {(of: {lease: string | null, session: string, folder: string, cwd: string, network: boolean, args: string[]}) => {command: string, args: string[], cwd?: string, env?: object}} options.launch  lease: null for a task without one
+   * @param {Gate} [options.gate]  what begins a turn goes through it
+   * @param {() => string} [options.account]  the account in use; a process keeps the one that it was started with
    * @param {string} options.windows  the folder for the files of windows, with a short path because of sockets
    * @param {ReturnType<typeof import('./project.mjs').createProject>} [options.project]
    * @param {Function} [options.connect]  that of openServers
    */
-  constructor(options) { this.#o = {project: NO_PROJECT, idleMs: 5 * 60_000, onExpired: () => {}, log: m => console.error(m), ...options}; }
+  constructor(options) { this.#o = {project: NO_PROJECT, idleMs: 5 * 60_000, onExpired: () => {}, gate: new Gate(), account: () => 'main', log: m => console.error(m), ...options}; }
 
   get loaded() { return this.#live.size; }
+  /** How many turns run in sessions. Tasks are inside of the gate. */
+  get turns() { return [...this.#live.values()].filter(l => l.turn).length; }
   /** Tools that have not ended: {turn, id, name, input, time}. */
   running(session) { return [...this.#live.get(session)?.running.values() ?? []]; }
   /** {tokens, window} after the last answer of the model, also inside a turn; null when there is no process. */
@@ -126,7 +131,7 @@ export class Sessions {
     if (turn.compacts && !turn.made) turn.failure ??= m.result || 'The history was not compacted';
     const taken = m.user_message_uuids ?? (turn.compacts ? [] : null), late = taken && !turn.stop ? turn.messages.filter(id => !taken.includes(id) && !(turn.compacts && id === turn.id)) : [];
     this.#measure(live);
-    if (live.expired) { live.expired = false; this.#o.onExpired(); }
+    if (live.expired) { live.expired = false; this.#o.onExpired(live.account); }
     this.#finish(live, turn.stop ? {turn: turn.id, status: 'interrupted'}
       : failed || turn.failure ? {turn: turn.id, status: 'failed', error: turn.failure || m.errors?.join('; ') || m.result || m.subtype}
         : {turn: turn.id, status: 'completed', ...(m.result && !turn.compacts ? {output: m.result} : {})});
@@ -180,6 +185,7 @@ export class Sessions {
     this.#publish(live, 'session.turn', {turn, state: 'ended', status, ...(error !== undefined ? {error} : {})});
     this.#publish(live, 'session.turn.output', result);
     done.resolve(result);
+    this.#o.gate.changed();
     this.#rest(live);
   }
   /** At the start: turns that ran when the APP died. */
@@ -239,26 +245,26 @@ export class Sessions {
   /** The process of a session, started again when what it was started with has changed. */
   async #load(row, access) {
     row = this.#using(row, access);
-    const {session, settings} = row, made = JSON.stringify([settings, access]);
+    const {session, settings} = row, account = this.#o.account(), made = JSON.stringify([settings, access, account]);
     let live = this.#live.get(session);
     if (live && live.made === made) return live;
     if (live) await this.#unload(live);
     const found = await this.#prepare(row, access);
-    try { return this.#start({row, made, ...found, last: live?.last, usage: live?.usage}); } catch (e) { found.link.close(); throw e; }
+    try { return this.#start({row, made, account, ...found, last: live?.last, usage: live?.usage}); } catch (e) { found.link.close(); throw e; }
   }
   #remember(session, state) { const row = this.#o.index.get(session); if (row) this.#o.index.update(session, {state: {...row.state, ...state}}); }
-  #start({row: {session, owner, lessor, settings, state: {access}}, lease, made, folder, network, project, link, last = null, usage}) {
+  #start({row: {session, owner, lessor, settings, state: {access}}, lease, made, account, folder, network, project, link, last = null, usage}) {
     const {mcpServers, retry} = sdkServers(link.servers);
-    const live = {session, owner, lessor, made, link, retry, turn: null, last, running: new Map(), timer: null, idle: null, expired: false, usage: usage ? {...usage, window: null} : null, process: null};
-    live.process = this.#process({session, resume: this.transcript(session) !== null, settings, access, lease, folder, network, project, mcpServers,
+    const live = {session, owner, lessor, made, account, link, retry, turn: null, last, running: new Map(), timer: null, idle: null, expired: false, usage: usage ? {...usage, window: null} : null, process: null};
+    live.process = this.#process({session, resume: this.transcript(session) !== null, settings, access, lease, account, folder, network, project, mcpServers,
       on: {message: m => this.#heard(live, m), ended: reason => this.#ended(live, reason)}});
     this.#live.set(session, live);
     return live;
   }
-  #process({session, settings, access, lease, folder, network, project, cwd = settings.cwd ?? '/tmp', ...options}) {
+  #process({session, settings, access, lease, account = this.#o.account(), folder, network, project, cwd = settings.cwd ?? '/tmp', ...options}) {
     return new ClaudeProcess({session, model: settings.model, effort: settings.effort, network, onSpawn: this.#o.onSpawn,
       instructions: this.#instructions({settings, access, lease, project}),
-      launch: args => this.#o.launch({lease, session, folder, cwd, network, args}), ...options});
+      launch: args => this.#o.launch({lease, session, folder, cwd, network, account, args}), ...options});
   }
   #instructions({settings, access, lease, project}) {
     return [lease ? serviceInstructions({pappai: access.pappai, mcp: access.mcp.length > 0}) : '', project, settings.instructions].filter(Boolean).join('\n\n');
@@ -291,7 +297,7 @@ export class Sessions {
         let opened;
         try {
           opened = await openWindow({session, resume: this.transcript(session) !== null, folder, cwd: settings.cwd ?? '/tmp', place: this.#o.windows, settings, network, servers: link.servers,
-            instructions: this.#instructions({settings, access, lease, project}), launch: of => this.#o.launch({lease, session, folder, cwd: settings.cwd ?? '/tmp', network, ...of})});
+            instructions: this.#instructions({settings, access, lease, project}), launch: of => this.#o.launch({lease, session, folder, cwd: settings.cwd ?? '/tmp', network, account: this.#o.account(), ...of})});
           this.#running();
         } catch (e) { opened?.clear(); link.close(); throw e; }
         const {clear, ...program} = opened, window = {end: ended.resolve, free: () => { clear(); link.close(); }};
@@ -376,7 +382,7 @@ export class Sessions {
     return {session, mcp, ...(warnings.length ? {warnings} : {})};
   }
 
-  send({session}, message) { return this.#queue(session, () => this.#send(session, message)); }
+  send({session}, {signal, ...message}) { return this.#o.gate.pass(() => this.#queue(session, () => this.#send(session, message)), {key: session, signal}); }
   async #send(session, {input, turn, access, clientId}) {
     this.#closed(session);
     const row = this.#row(session), content = contentOf(input), id = clientId ?? randomUUID();
@@ -389,10 +395,14 @@ export class Sessions {
       if (live.turn.stop) await live.turn.done.promise;
       else { live.turn.messages.push(id); live.process.send(id, content); return {turn: live.turn.id, started: false}; }
     }
+    return this.#o.gate.enter(() => this.#begins(session, {row, access, content, id, input}));
+  }
+  /** A message that starts a turn. */
+  async #begins(session, {row, access, content, id, input}) {
     const path = this.transcript(session);
     if (path && statSync(path).size >= this.#o.limits().maxSessionSize) throw new MethodError('agent.session_too_large', 'The session is too large. Start a new one from agent.session.handoff');
     this.#free();
-    live = await this.#load(row, access);
+    const live = await this.#load(row, access);
     // Others may have begun while the process was made.
     this.#free();
     this.#begin(live, [id]);
@@ -403,7 +413,7 @@ export class Sessions {
   }
 
   async run(row, {timeoutMs, signal, ...message}) {
-    const {turn} = await this.send(row, message);
+    const {turn} = await this.send(row, {...message, signal});
     const done = this.wait(row.session, turn);
     let timer;
     const limits = [done];
@@ -415,6 +425,7 @@ export class Sessions {
   /** Asks the turn to end. Messages that wait in it are dropped with it. */
   async interrupt({session}) {
     this.#closed(session);
+    this.#o.gate.drop(session);
     const live = this.#live.get(session);
     if (!live?.turn || live.turn.stop) return;
     const {turn} = live;
@@ -431,9 +442,15 @@ export class Sessions {
     }
   }
 
+  /** For a switch of the account that does not wait. Open windows stay. */
+  async interruptAll() {
+    for (const task of this.#tasks) task.stop(new MethodError('agent.turn_failed', 'The turn was interrupted by a switch of the account'));
+    await Promise.all([...this.#live.values()].filter(l => l.turn).map(({session}) => this.interrupt({session})));
+  }
+
   /** Replaces the history that the model sees by a summary, in a turn of its own. */
-  compact({session}, {access}) {
-    return this.#queue(session, async () => {
+  compact({session}, {access, signal}) {
+    return this.#o.gate.pass(() => this.#queue(session, () => this.#o.gate.enter(async () => {
       this.#closed(session);
       const row = this.#row(session), running = this.#live.get(session)?.turn;
       await this.#o.readLease(this.#leaseOf(row));
@@ -444,7 +461,7 @@ export class Sessions {
       this.#begin(live, [id], true);
       live.process.command(id, '/compact');
       return {turn: id};
-    });
+    })), {key: session, signal});
   }
 
   // ---- Copies and tasks
@@ -501,7 +518,8 @@ export class Sessions {
   }
 
   /** Runs a task beside the sessions: one turn in a folder that goes away with it. A task ends with its lease. */
-  #aside(lease, signal, run) {
+  #aside(lease, signal, run) { return this.#o.gate.pass(() => this.#o.gate.enter(() => this.#beside(lease, signal, run)), {signal}); }
+  #beside(lease, signal, run) {
     this.#running();
     this.#free();
     const session = randomUUID(), task = {lease, failure: null, ended: Promise.withResolvers()};
@@ -516,12 +534,13 @@ export class Sessions {
     const {promise, resolve} = task.ended;
     if (task.failure) throw task.failure;
     let expired = false;
-    const process = this.#process({...options, on: {ended: reason => resolve({subtype: 'ended', is_error: true, result: `Claude Code ended during the turn${reason ? `: ${reason}` : ''}`}),
+    const account = this.#o.account();
+    const process = this.#process({...options, account, on: {ended: reason => resolve({subtype: 'ended', is_error: true, result: `Claude Code ended during the turn${reason ? `: ${reason}` : ''}`}),
       message: m => { if (m.type === 'result') resolve(m); else if (m.error === 'authentication_failed') expired = true; }}});
     try {
       process.send(randomUUID(), content);
       const m = await promise;
-      if (expired) this.#o.onExpired();
+      if (expired) this.#o.onExpired(account);
       if (task.failure) throw task.failure;
       if (m.terminal_reason === 'prompt_too_long') throw new MethodError('agent.input_too_large', 'The input does not fit into the context of the model');
       if (m.subtype === 'error_max_structured_output_retries') throw new MethodError('agent.turn_failed', 'The result does not follow the schema');
@@ -582,6 +601,7 @@ export class Sessions {
     await this.#unload(live);
   }
   delete({session}, still = () => true) {
+    this.#o.gate.drop(session);
     return this.#queue(session, async () => {
       const row = this.#o.index.get(session), live = this.#live.get(session);
       if (!row || !still()) return;
