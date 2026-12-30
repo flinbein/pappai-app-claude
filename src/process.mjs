@@ -16,7 +16,7 @@ export class ClaudeProcess {
    */
   constructor({session, resume, model, effort, instructions, network, mcpServers = {}, tools, schema, launch, on, onSpawn}) {
     this.#query = query({prompt: this.#input(), options: {
-      ...(resume ? {resume: session} : {sessionId: session}), ...(model ? {model} : {}), ...(effort ? {effort} : {}),
+      ...(resume ? {resume: session} : {sessionId: session}), ...(model ? {model} : {}), ...(model && model !== 'default' ? {fallbackModel: 'default'} : {}), ...(effort ? {effort} : {}),
       systemPrompt: {type: 'preset', preset: 'claude_code', snapshot: false, ...(instructions ? {append: instructions} : {})},
       settings: rules({network, mcp: Object.keys(mcpServers)}), mcpServers, settingSources: ['user'], strictMcpConfig: true, permissionMode: 'dontAsk',
       ...(tools ? {tools} : {}), ...(schema ? {outputFormat: {type: 'json_schema', schema}} : {}),

@@ -143,6 +143,18 @@ test('the text of a chat is no command and no file', async t => {
   assert.ok(!existsSync('/tmp/bang'));
 });
 
+test('a model that the account does not have is replaced for the turn', async t => {
+  const w = await setup(t), answer = w.provider.answer, asked = [];
+  let gone = true;
+  w.provider.answer = (body, last) => { asked.push(body.model); return gone && body.model === 'claude-gone-1' ? {status: 404, type: 'not_found_error', message: 'model: claude-gone-1'} : answer(body, last); };
+  const row = await w.create({settings: {cwd: '/tmp', model: 'claude-gone-1'}}), r = await w.run(row, 'hello');
+  assert.deepEqual([r.status, r.output], ['completed', 're:hello'], JSON.stringify([r, asked]));
+  assert.equal(w.index.get(row.session).settings.model, 'claude-gone-1');
+  gone = false;
+  await w.run(row, 'again');
+  assert.equal(asked.at(-1), 'claude-gone-1');
+});
+
 test('a picture reaches the model', async t => {
   const w = await setup(t), row = await w.create();
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';

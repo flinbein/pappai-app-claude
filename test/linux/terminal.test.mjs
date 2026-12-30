@@ -102,6 +102,17 @@ test('what a person chooses in the window stays with the session', async t => {
   assert.match(JSON.stringify(w.provider.requests.at(-1).messages), /in the branch/);
 });
 
+test('a window goes on with the default model when the account does not have the chosen one', async t => {
+  const asked = [], w = await world(t, {...PLAIN, answer: request => { asked.push(request.model); return request.model === 'claude-gone-1' ? {status: 404, type: 'not_found_error', message: 'model: claude-gone-1'} : {text: 'ok'}; }});
+  const main = await w.main(), c = await w.caller('c', main, NET), session = await c.create({title: 'Lost', settings: {model: 'claude-gone-1'}});
+  const x = terminal(t, c, main);
+  await x.see('Lost'); await x.choose('Lost'); await x.ready();
+  await x.send('hello'); await x.see('● ok');
+  assert.ok(asked.includes('claude-gone-1') && asked.at(-1) !== 'claude-gone-1', JSON.stringify(asked));
+  await x.quit();
+  assert.equal((await c.call('agent.session.get', {session})).settings.model, 'claude-gone-1');
+});
+
 test('a window does not ask about trust in the folder of a repository', async t => {
   const w = await world(t, PLAIN), main = await w.main(), c = await w.caller('c', main, NET);
   mkdirSync(join(c.project, '.git')); mkdirSync(join(c.project, 'sub'));

@@ -67,6 +67,10 @@ The pages **Connections**, **Settings** and **Limits** change the configuration;
 | `defaults` | Settings of new sessions, and `strict`: fail when an MCP connection is not available |
 | `limits` | Main APP only: `maxSessionSize` (`"200MB"`), `maxActiveTurns` (4), `unboundDays` (30): a session without a lease of its own is deleted after so many days without use |
 
+### A model that the account does not have
+
+When Anthropic refuses the model of a session, because it was taken away, the account does not have it or it is overloaded, Claude Code answers that turn with the default model of the account. The next turn tries the chosen model again.
+
 ## Work with sessions
 
 A caller needs `{"node": "APP", "methods": "agent.**", "events": "agent.**", "lease": true}`. First it lends the APP the files and rights that the agent may use:

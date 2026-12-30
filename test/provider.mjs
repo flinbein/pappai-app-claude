@@ -14,7 +14,7 @@ export async function fakeProvider(t, answer = () => ({text: 'ok'}), {tls} = {})
     const body = JSON.parse(Buffer.concat(parts).toString() || '{}');
     if (req.url.includes('count_tokens')) { res.writeHead(200, {'content-type': 'application/json'}).end('{"input_tokens":10}'); return; }
     // Titles and other small requests of the program come without tools, and so do a summary for another agent and a task without a lease.
-    const main = (body.tools ?? []).length > 0 || /Write a summary from which|# without tools/.test(JSON.stringify(body.messages));
+    const main = (body.tools ?? []).length > 0 || /Write a summary (from which|that hands)|# without tools/.test(JSON.stringify(body.messages));
     if (main) provider.requests.push(body);
     const a = main ? await provider.answer(body, JSON.stringify(body.messages.at(-1))) : {text: 'title'};
     if (a.status) { res.writeHead(a.status, {'content-type': 'application/json'}).end(JSON.stringify({type: 'error', error: {type: a.type ?? 'invalid_request_error', message: a.message ?? 'refused'}})); return; }

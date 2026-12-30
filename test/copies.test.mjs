@@ -15,7 +15,7 @@ const settings = {model: 'claude-haiku-5-5'};
 /** Answers the request for a summary, and everything else as usual. */
 function summarises(w) {
   const usual = w.provider.answer;
-  w.provider.answer = (request, last) => /Write a summary from which|create a detailed summary/.test(JSON.stringify(request.messages.slice(-3))) ? {text: 'SUMMARY'} : usual(request, last);
+  w.provider.answer = (request, last) => /Write a summary (from which|that hands)|create a detailed summary/.test(JSON.stringify(request.messages.slice(-3))) ? {text: 'SUMMARY'} : usual(request, last);
 }
 
 test('a fork takes the history up to a turn, the lease and the owner, and turns keep their IDs', async t => {

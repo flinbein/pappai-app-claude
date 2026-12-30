@@ -69,7 +69,7 @@ export async function openWindow({session, resume, folder, cwd, place, settings,
   const clear = () => { mcp?.close(); spawn('rm', ['-rf', '--', dir], {stdio: 'ignore'}).on('error', () => {}); };
   try {
     mcp = await socketServers(servers, dir);
-    writeJson(join(dir, 'settings.json'), rules({network, mcp: servers.map(s => s.name), window: true}));
+    writeJson(join(dir, 'settings.json'), {...rules({network, mcp: servers.map(s => s.name), window: true}), fallbackModel: ['default']});
     writeJson(join(dir, 'mcp.json'), {mcpServers: Object.fromEntries(mcp.servers.map(({name, socket}) => [name, {type: 'stdio', command: process.execPath, args: [`${TOOLS}/pipe.mjs`, `${WINDOW}/${socket}`]}]))});
     writeFileSync(join(dir, 'instructions.md'), instructions);
     forgetChoices(folder);
