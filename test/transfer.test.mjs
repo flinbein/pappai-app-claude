@@ -139,6 +139,10 @@ test('an import is limited by what it writes, and its preview by its length', as
   const w = await setup(t, {limits: {maxSessionSize: 200_000}}), what = {owner: null, lessor: 'ann', lease: 'L1', title: null, settings: {cwd: w.project, ...settings}, access, head: {format: 'history'}};
   await assert.rejects(w.sessions.import({...what, lines: from(Array(1000).fill({type: 'user', text: 'x'}))}), code('agent.session_too_large'));
   assert.deepEqual(readdirSync(join(w.home, 'sessions')), []);
+  // The lease of a window opens the folder; what comes is held by no window.
+  const free = await w.sessions.import({...what, lease: undefined, lent: 'L1', lines: from([{type: 'user', text: 'x'}])});
+  assert.equal(w.index.get(free.session).lease, null);
+  await assert.rejects(w.sessions.send(free, {input: 'x', access}), code('lease_required'));
   const {session} = await w.sessions.import({...what, lines: from([{type: 'user', text: 'long '.repeat(20_000)}])});
   assert.equal(w.index.get(session).preview.length, 200);
 });

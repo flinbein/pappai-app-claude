@@ -538,7 +538,7 @@ export class Sessions {
       this.#running();
       this.#o.index.add({session, owner, lessor: own ? lessor : null, lease: own ?? null, mcpLease: access.mcpLease, title, preview: preview === null ? null : previewOf(preview), settings,
         state: {access, mcp, names, ...(turn ? {lastTurn: turn} : {}), ...(tokens ? {usage: {tokens}} : {})}});
-      if (!own) this.#lent.set(session, lent);
+      // With `lent` no window has it open yet.
       await this.#confirm(session, lease);
       this.#o.publish(this.#row(session), 'sessions.changed', {session, change: 'created'});
       return {session, mcp, ...(warnings.length ? {warnings} : {})};
