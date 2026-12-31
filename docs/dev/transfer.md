@@ -9,4 +9,5 @@
 - A summary names the file of the old session. That sentence is removed: the new session cannot read the file.
 - In a `history` every call gets a new ID, and a name of another agent loses the characters that a tool name cannot have.
 - A call without an answer, from a turn that was interrupted, gets `[no result]`: the service refuses a call without one.
+- An import with the lease of a window does not remember it, unlike `create()`: no window has the session open yet.
 - The system prompt is made for every process, so the instructions of the new session count from its first turn.

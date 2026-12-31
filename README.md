@@ -130,6 +130,7 @@ Without `format` nothing is moved: the answer has the formats of this session, t
 - **A package holds everything that the session has read**, also the output of commands and the contents of files. Whoever gets it, and the provider of the new agent, can read all of that.
 - The answer is `agent.busy` while a turn runs, `agent.session_in_use` while the session is open in a window, and `agent.session_too_large` when the new session would be larger than `limits.maxSessionSize`. An import that is cut leaves nothing.
 - `claude.sessions.list` and `claude.sessions.export` do the same for every session of the APP, also those of its terminal. Allow them only to those who may use `claude.terminal`.
+- In the terminal the page [Import](#import-a-session-in-the-terminal) does all of this.
 
 ## In the terminal
 
@@ -150,6 +151,14 @@ In the pappai panel, open the method and choose **Run with your permissions**. I
 - **Images:** with the cursor on `[Image #1]` the program shows a preview, in the pappai panel and in terminals with the images of kitty. For this a window sends the usual telemetry of Claude Code to Anthropic; work through the methods sends none.
 
 The terminal needs a pappai built from its `master` of 29 December 2026 or later, and for images a panel of the same day.
+
+### Import a session in the terminal
+
+The page **Import** brings a session of another agent APP here. Choose the APP and the session; the page then says what goes over, what stays behind, how large it is, and with which model and provider it goes on. When it goes to another provider, a warning says so. The best format is chosen, and **What goes over** can lower it to the history. When a format is refused, the form asks before it takes the next one.
+
+- The other APP is read with what you lend, so start the method with **Run with your permissions**. You need `agent.status` there and either its `NAME.sessions.**`, such as `claude.sessions.**`, for all its sessions or `agent.session.*` for your own. An APP is listed only if you may discover it.
+- The imported session has no lease of its own, as every new session of such a window. For one with a lasting lease use `agent.session.import`.
+- The old session stays. It cannot be read while a turn runs or, in Claude, while it is open in a window.
 
 ## Who gets which rights
 
