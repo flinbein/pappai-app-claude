@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MethodError } from '@flinbein/pappai-agent-kit/runtime';
@@ -108,4 +108,37 @@ test('an empty session is exported and imported', async t => {
   assert.equal((await transfer.describe(row)).turns, 0);
   const {session} = await w.sessions.import({owner: null, lessor: 'ann', lease: 'L1', title: null, settings: {cwd: w.project, ...settings}, access, head: {format: 'history'}, lines: await transfer.read(row, 'history')});
   assert.equal((await w.run(w.index.get(session), 'first')).output, 're:first');
+});
+
+test('an export that nobody reads closes its file', async () => {
+  const path = file(chained(prompt('t1', 'one'), says('x'))), open = () => readdirSync('/proc/self/fd').filter(f => { try { return readlinkSync(`/proc/self/fd/${f}`) === path; } catch { return false; } }).length;
+  const lines = await createTransfer({transcript: () => path, usage: () => null}).read({session: 'OLD'}, 'history');
+  assert.equal(open(), 1);
+  await lines.return();
+  assert.equal(open(), 0);
+});
+
+test('a history has only what a person did not take back, and every tool of a message', async () => {
+  const wrong = [prompt('t2', 'WRONG'), says('WRONG answer')], [c1, c2, r1, r2] = [call('c1', 'Bash', {n: 1}), call('c2', 'Bash', {n: 2}), result('c1', 'one'), result('c2', 'two')], rows = chained(prompt('t1', 'first'), says('ok'), wrong, prompt('t3', 'right'), c1, c2, r1, r2, says('done'));
+  const by = id => rows.find(r => r.uuid === id);
+  by('t3').parentUuid = by('t2').parentUuid;
+  // Tools that ran together: the results hang on their own calls.
+  by(c2.uuid).message.id = by(c1.uuid).message.id;
+  by(r1.uuid).parentUuid = c1.uuid; by(r2.uuid).parentUuid = c2.uuid;
+  assert.deepEqual((await all(historyOf(file(rows)))).filter(l => l.type !== 'turn').map(l => l.text ?? l.output), ['first', 'ok', 'right', 'one', 'two', 'done']);
+});
+
+test('a history has the output of a command that a person ran, and an export names files that stay behind', async () => {
+  const path = file(chained(user('<bash-input>ls</bash-input>', {uuid: 't1'}), user('<bash-stdout>a.txt</bash-stdout><bash-stderr>warn</bash-stderr>'), prompt('t2', '@spec.md'), {type: 'attachment', uuid: 'f', attachment: {type: 'file', filename: '/x/spec.md', content: 'SPEC'}}, says('ok')));
+  assert.deepEqual((await all(historyOf(path))).find(l => l.type === 'tool'), {type: 'tool', name: 'Bash', input: '{"command":"ls"}', output: 'a.txt\nwarn'});
+  const {formats} = await createTransfer({transcript: () => path, usage: () => null}).describe({session: 'OLD'});
+  assert.deepEqual(formats.map(f => f.loses), [['instructions', 'attachments'], ['instructions', 'attachments', 'reasoning']]);
+});
+
+test('an import is limited by what it writes, and its preview by its length', async t => {
+  const w = await setup(t, {limits: {maxSessionSize: 200_000}}), what = {owner: null, lessor: 'ann', lease: 'L1', title: null, settings: {cwd: w.project, ...settings}, access, head: {format: 'history'}};
+  await assert.rejects(w.sessions.import({...what, lines: from(Array(1000).fill({type: 'user', text: 'x'}))}), code('agent.session_too_large'));
+  assert.deepEqual(readdirSync(join(w.home, 'sessions')), []);
+  const {session} = await w.sessions.import({...what, lines: from([{type: 'user', text: 'long '.repeat(20_000)}])});
+  assert.equal(w.index.get(session).preview.length, 200);
 });

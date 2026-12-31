@@ -8,6 +8,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { copyTranscriptForFork } from '@anthropic-ai/claude-agent-sdk';
 import { sessionSettings } from '@flinbein/pappai-agent-kit/config';
+import { fileLines } from '@flinbein/pappai-agent-kit/transfer';
 import { HANDOFF, serviceInstructions } from '@flinbein/pappai-agent-kit/instructions';
 import { openServers } from '@flinbein/pappai-agent-kit/mcp';
 import { Gate } from '@flinbein/pappai-agent-kit/accounts';
@@ -23,7 +24,7 @@ const NO_PROJECT = {check: async () => [], prepare: async () => ''};
 const READY_MS = 10_000, CHANGED_MS = 150, PREVIEW = 200;
 export const RESTARTED = 'The application restarted during the turn';
 const itemsOf = input => typeof input === 'string' ? [{type: 'text', text: input}] : input;
-const previewOf = input => [...itemsOf(input).map(i => i.text ?? '').join(' ').trim().replace(/\s+/g, ' ')].slice(0, PREVIEW).join('') || 'Image';
+const previewOf = input => [...itemsOf(input).map(i => (i.text ?? '').slice(0, 20 * PREVIEW)).join(' ').trim().replace(/\s+/g, ' ')].slice(0, PREVIEW).join('') || 'Image';
 /** A message of the API, from a text or the items {type: 'text', text} and {type: 'image', url} with a data URL. */
 export function contentOf(input) {
   return itemsOf(input).map(item => {
@@ -530,7 +531,7 @@ export class Sessions {
       const folder = join(this.folder(session), 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-').slice(0, 200)), path = join(folder, `${session}.jsonl`);
       mkdirSync(folder, {recursive: true, mode: 0o700});
       const rows = (head.format === FULL ? fromFull : fromHistory)(lines, {session, cwd, version: this.#o.version ?? '2.0.0'});
-      await pipeline(Readable.from((async function* () { for await (const r of rows) yield JSON.stringify(r) + '\n'; })()), createWriteStream(path, {mode: 0o600}));
+      await pipeline(Readable.from(fileLines(rows, this.#o.limits().maxSessionSize)), createWriteStream(path, {mode: 0o600}));
       // The program would look for a conversation in an empty file.
       if (!statSync(path).size) await rm(path);
       const {preview = null, turn = null, tokens = null} = this.transcript(session) ? await learn(path) : {};

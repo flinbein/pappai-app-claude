@@ -122,13 +122,13 @@ Without `format` nothing is moved: the answer has the formats of this session, t
 
 | Format | Between | What the new session does not get |
 | --- | --- | --- |
-| `claude/anthropic` | Claude APPs | The instructions |
-| `history` | All agents | The instructions, the reasoning and the images. After a compaction it begins with the summary |
+| `claude/anthropic` | Claude APPs | The instructions, and the text of files that a person attached with `@` in a window: the message still names them |
+| `history` | All agents | All of that, the reasoning and the images. After a compaction it begins with the summary |
 
 - The new session has the lease, settings, instructions and MCP connections of its new place, and no access to the old folder. Give it a lease that opens the same files if it has to go on with them.
 - The old session stays. Delete it when the new one works.
 - **A package holds everything that the session has read**, also the output of commands and the contents of files. Whoever gets it, and the provider of the new agent, can read all of that.
-- The answer is `agent.busy` while a turn runs. An import that is cut leaves nothing; its size is limited by `limits.maxSessionSize`.
+- The answer is `agent.busy` while a turn runs, `agent.session_in_use` while the session is open in a window, and `agent.session_too_large` when the new session would be larger than `limits.maxSessionSize`. An import that is cut leaves nothing.
 - `claude.sessions.list` and `claude.sessions.export` do the same for every session of the APP, also those of its terminal. Allow them only to those who may use `claude.terminal`.
 
 ## In the terminal
