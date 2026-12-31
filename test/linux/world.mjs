@@ -1,11 +1,12 @@
 // People with folders who lend them to an APP, in a real controller, with a stand-in for the model.
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { createServer } from 'node:net';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import nodeTest from 'node:test';
-import { listenAdminSocket } from '../src/admin-socket.ts';
+import { listenAdminSocket, serveConnections } from '../src/admin-socket.ts';
 import { appWorld } from './apps-helpers.ts';
 // @ts-ignore: comes with the package
 import { fakeProvider } from '/workspace/pkgs/tests/provider.mjs';
@@ -102,7 +103,17 @@ export async function world(t, {answer, plain = false} = {}) {
     const {id: lease} = must(await c.call(`${id}/+`, '$.new.lease', {name: 'session', to: [app], delegate: 1, exec: true, rpc: rights, files: true}));
     must(await c.req('subscriptions.add', {subscriptions: [{id: 's', node: app}]}));
     const raw = (method, input = {}) => c.call(app, method, input), call = async (method, input) => must(await raw(method, input));
-    return {id, project, lease, network, conn: c, raw, call, events: name => c.out.filter(m => m.method === '$.event' && (!name || m.params.name === name)).map(m => m.params),
+    /** A call with the program, for the streams: {child, end: Promise<{code, out, err}>}. */
+    const cli = async (method, input, ...streams) => {
+      const path = join('/run/pappai-admin', `${id}.sock`), socket = createServer();
+      serveConnections(socket, w.ctx, {nodeId: id, owner: false});
+      await new Promise(r => socket.listen(path, r));
+      const child = spawn('pappai', ['--socket', path, 'call', app, method, JSON.stringify(input), ...streams.map(s => `--${s}`)]), out = [], err = [];
+      child.stdout.on('data', d => out.push(d)); child.stderr.on('data', d => err.push(d)); child.stdin.on('error', () => {});
+      if (!streams.includes('stdin')) child.stdin.end();
+      return {child, end: new Promise(r => child.on('close', code => { socket.close(); r({code, out: String(Buffer.concat(out)), err: String(Buffer.concat(err))}); }))};
+    };
+    return {id, project, lease, network, conn: c, cli, raw, call, events: name => c.out.filter(m => m.method === '$.event' && (!name || m.params.name === name)).map(m => m.params),
       create: async (input = {}) => (await call('agent.session.create', {lease, settings: {cwd: project}, ...input})).session, run: (session, input) => call('agent.session.run', {session, input})};
   };
   return {...w, dir, provider, must, own, claude, main, profile, holder, caller};

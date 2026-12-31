@@ -108,6 +108,29 @@ pappai call APP agent.session.run '{"session": "SESSION_ID", "input": "Fix the f
 
 `pappai help APP --doc` describes every method.
 
+### Move a session to another APP
+
+A session can go to another APP that runs agents, such as [pappai-app-codex](https://github.com/flinbein/pappai-app-codex), or to one with another account:
+
+```sh
+pappai call APP agent.session.export '{"session": "SESSION_ID"}'
+pappai call APP agent.session.export '{"session": "SESSION_ID", "format": "FORMAT"}' --stdout |
+  pappai call OTHER_APP agent.session.import '{"lease": "LEASE_ID", "settings": {"cwd": "/workspace/project"}}' --stdin
+```
+
+Without `format` nothing is moved: the answer has the formats of this session, the best first, with their size and what each one loses. `agent.status` of the other APP says in `transfer.takes` what it can read.
+
+| Format | Between | What the new session does not get |
+| --- | --- | --- |
+| `claude/anthropic` | Claude APPs | The instructions |
+| `history` | All agents | The instructions, the reasoning and the images. After a compaction it begins with the summary |
+
+- The new session has the lease, settings, instructions and MCP connections of its new place, and no access to the old folder. Give it a lease that opens the same files if it has to go on with them.
+- The old session stays. Delete it when the new one works.
+- **A package holds everything that the session has read**, also the output of commands and the contents of files. Whoever gets it, and the provider of the new agent, can read all of that.
+- The answer is `agent.busy` while a turn runs. An import that is cut leaves nothing; its size is limited by `limits.maxSessionSize`.
+- `claude.sessions.list` and `claude.sessions.export` do the same for every session of the APP, also those of its terminal. Allow them only to those who may use `claude.terminal`.
+
 ## In the terminal
 
 `claude.terminal` shows the sessions, the account, connections, settings and limits, and opens a session in the terminal program of Claude Code. When you leave it with `/exit`, the list comes back.
@@ -131,7 +154,7 @@ The terminal needs a pappai built from its `master` of 29 December 2026 or later
 ## Who gets which rights
 
 - **`agent.session.*` works only with your own sessions**: those on a lease that you gave. A session of somebody else looks like a missing one.
-- **Whoever may call `claude.terminal` reads, continues and deletes every session of the APP, each with the lease of that session, and changes its settings and account.** That of the main APP opens the sessions of all its profiles.
+- **Whoever may call `claude.terminal` reads, continues, exports and deletes every session of the APP, each with the lease of that session, and changes its settings and account.** That of the main APP opens the sessions of all its profiles.
 - **Whoever may call a profile uses its MCP connections.** The lease of the caller does not limit them.
 - **Whoever may call `agent.status`, also of a profile, sees the e-mail address and the plan of the account.**
 - The agent cannot read the sign-in, the history of other sessions or the files of the APP.
@@ -147,4 +170,4 @@ With `cwd` set, the agent loads instructions and skills from the root of the rep
 
 ## Develop
 
-`sh test/run.sh` runs the tests with the real Claude Code in Docker and a stand-in for Anthropic. `sh test/linux/run.sh PAPPAI_SOURCE` installs the packages in the controller's image and tests them in the real sandboxes. Both need `pappai-agent-kit` and `pappai-tui` next to this folder. Decisions are in `docs/dev`: [windows](docs/dev/window.md), [history](docs/dev/history.md), [project and tools](docs/dev/project-and-tools.md), [copies and tasks](docs/dev/copies-and-tasks.md), [several accounts](docs/dev/accounts.md), [timings](docs/dev/timing.md).
+`sh test/run.sh` runs the tests with the real Claude Code in Docker and a stand-in for Anthropic. `sh test/linux/run.sh PAPPAI_SOURCE` installs the packages in the controller's image and tests them in the real sandboxes. Both need `pappai-agent-kit` and `pappai-tui` next to this folder. Decisions are in `docs/dev`: [windows](docs/dev/window.md), [history](docs/dev/history.md), [project and tools](docs/dev/project-and-tools.md), [copies and tasks](docs/dev/copies-and-tasks.md), [sessions between APPs](docs/dev/transfer.md), [several accounts](docs/dev/accounts.md), [timings](docs/dev/timing.md).
