@@ -12,6 +12,7 @@ import { createReads } from './read.mjs';
 import { Sessions } from './sessions.mjs';
 import { writeTools } from './tools.mjs';
 import { openTunnel } from './tunnel.mjs';
+import { createTransfer } from './transfer.mjs';
 
 const PLACE = '/tmp/pappai-claude';
 const NET = '/proc/self/ns/net';
@@ -56,7 +57,7 @@ export async function startBackend({runtime, home, version, publish, limits, onS
     }
     if (data.suspended) throw new MethodError('lease_suspended', 'The lease of the session is suspended');
   };
-  const sessions = new Sessions({home, windows: join(PLACE, 'windows'), index, limits, publish, readLease, network: leaseNetwork, project: createProject(), onExpired: id => accountOf(id).expired(), gate, account: () => accounts.selected, log,
+  const sessions = new Sessions({home, version, windows: join(PLACE, 'windows'), index, limits, publish, readLease, network: leaseNetwork, project: createProject(), onExpired: id => accountOf(id).expired(), gate, account: () => accounts.selected, log,
     launch: ({lease, session, folder, cwd, network, args, window, account}) => !lease ? launchAlone({args, home: folder, login: folderOf(account), cwd, env}) : launch({lease, session, cwd, args, window, home: folder, login: folderOf(account), tools, ...(network ? {} : {tunnel: net}), env})});
   accountOf(accounts.selected);
   // The end of a turn is told to the owner of its session.
@@ -69,6 +70,7 @@ export async function startBackend({runtime, home, version, publish, limits, onS
   const daily = setInterval(sweepUnbound, 24 * 60 * 60_000);
   daily.unref();
   return {
+    transfer: createTransfer({transcript: s => sessions.transcript(s), usage: row => sessions.usage(row.session) ?? row.state.usage}),
     get account() { return accountOf(accounts.selected); }, accounts, index, sessions, reads: createReads({index, transcript: s => sessions.transcript(s), running: s => sessions.running(s), usage: s => sessions.usage(s), open: s => sessions.open(s)}),
     status: async () => ({...await accountOf(accounts.selected).status(), ...(accounts.switching ? {switching: {turns: accounts.switching.turns}} : {}), version}),
     models: () => accountOf(accounts.selected).models(),

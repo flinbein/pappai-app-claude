@@ -4,6 +4,8 @@ import { randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream, mkdirSync, readdirSync, statSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { copyTranscriptForFork } from '@anthropic-ai/claude-agent-sdk';
 import { sessionSettings } from '@flinbein/pappai-agent-kit/config';
 import { HANDOFF, serviceInstructions } from '@flinbein/pappai-agent-kit/instructions';
@@ -12,6 +14,7 @@ import { Gate } from '@flinbein/pappai-agent-kit/accounts';
 import { MethodError } from '@flinbein/pappai-agent-kit/runtime';
 import { inUse } from '@flinbein/pappai-agent-kit/agent';
 import { cutOf, learn, tokensOf, wholeSize } from './history.mjs';
+import { FULL, fromFull, fromHistory } from './transfer.mjs';
 import { sdkServers } from './mcp.mjs';
 import { ClaudeProcess } from './process.mjs';
 import { choices, clearWindows, moveTranscript, openWindow, released, strays, titleOf } from './window.mjs';
@@ -511,6 +514,30 @@ export class Sessions {
       this.#o.index.add({session, owner: row.owner, lessor: row.lessor, lease: row.lease, mcpLease: access.mcpLease, title: title ?? row.title, preview: copied ? row.preview : null, settings,
         state: {access, mcp, names, forkedFrom: source, ...(lastTurn ? {lastTurn} : {}), ...(compactions ? {compactions} : {}), ...(usage && !turn && copied ? {usage} : {})}});
       if (!row.lease) this.#lent.set(session, lease);
+      await this.#confirm(session, lease);
+      this.#o.publish(this.#row(session), 'sessions.changed', {session, change: 'created'});
+      return {session, mcp, ...(warnings.length ? {warnings} : {})};
+    }, true);
+  }
+
+  /** As create(), with the conversation of a package; nobody sees the session before it is whole. */
+  async import({owner = null, lessor = null, lease: own, lent, title = null, settings, access, strict = false, head, lines}) {
+    this.#running();
+    const lease = own ?? lent, session = randomUUID(), cwd = settings.cwd ?? '/tmp';
+    await this.#o.readLease(lease);
+    return this.#folderFor(session, async () => {
+      const {warnings, mcp, names} = await this.#check({session, lease, settings, access, strict});
+      const folder = join(this.folder(session), 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-').slice(0, 200)), path = join(folder, `${session}.jsonl`);
+      mkdirSync(folder, {recursive: true, mode: 0o700});
+      const rows = (head.format === FULL ? fromFull : fromHistory)(lines, {session, cwd, version: this.#o.version ?? '2.0.0'});
+      await pipeline(Readable.from((async function* () { for await (const r of rows) yield JSON.stringify(r) + '\n'; })()), createWriteStream(path, {mode: 0o600}));
+      // The program would look for a conversation in an empty file.
+      if (!statSync(path).size) await rm(path);
+      const {preview = null, turn = null, tokens = null} = this.transcript(session) ? await learn(path) : {};
+      this.#running();
+      this.#o.index.add({session, owner, lessor: own ? lessor : null, lease: own ?? null, mcpLease: access.mcpLease, title, preview: preview === null ? null : previewOf(preview), settings,
+        state: {access, mcp, names, ...(turn ? {lastTurn: turn} : {}), ...(tokens ? {usage: {tokens}} : {})}});
+      if (!own) this.#lent.set(session, lent);
       await this.#confirm(session, lease);
       this.#o.publish(this.#row(session), 'sessions.changed', {session, change: 'created'});
       return {session, mcp, ...(warnings.length ? {warnings} : {})};
