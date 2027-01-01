@@ -217,3 +217,24 @@ for (const kind of ['the main APP', 'a profile']) test(`a session of another APP
   const y = terminal(t, c, app, {lend: ALL});
   await y.choose('Work'); await y.ready(); await y.see('pelican');
 });
+
+test('a session of which only the history came opens without a word about its model', async t => {
+  const w = await world(t, PLAIN), a = await w.main(), b = await w.main('second');
+  await w.own(b, 'agent.config.set', {config: {account: 'self'}});
+  const from = await w.caller('from', a, NET), session = await from.create({title: 'Work'});
+  await from.run(session, 'sh echo pelican');
+  const c = await w.caller('c', b, {network: true, rights: [{node: a, methods: ['agent.status', 'claude.sessions.**'], discover: true}]}), x = terminal(t, c, b, {lend: ALL});
+  await x.see('no sessions yet');
+  await x.page('Import');
+  await x.click('Choose an APP'); await x.click('main');
+  await x.click('Work');
+  await x.click('│ Everything'); await x.click('Only the history'); await x.see(/history goes over/);
+  await x.click('Folder', {down: 2}); x.type('\x05\x15'); await sleep(100); x.type(c.project); await x.see(c.project);
+  x.type('\t\t\t'); await sleep(150); x.type('\r');
+  await x.see('Imported');
+  await x.choose();
+  await x.ready(); await x.see('pelican');
+  await x.send('sh echo heron');
+  await until('the model', () => { const sent = JSON.stringify(w.provider.requests.at(-1)); return sent.includes('heron') && sent.includes('pelican'); });
+  assert.doesNotMatch(x.screen(), /could not be restored/);
+});

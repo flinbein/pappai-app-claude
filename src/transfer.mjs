@@ -117,7 +117,7 @@ export async function* fromHistory(lines, {session, cwd, version}) {
     return made;
   };
   const user = (content, fields) => row('user', {message: {role: 'user', content}, ...fields});
-  const assistant = (block, stop_reason) => row('assistant', {message: {id: `msg_${randomUUID().replaceAll('-', '')}`, type: 'message', role: 'assistant', model: 'imported', content: [block], stop_reason, stop_sequence: null, usage: {input_tokens: 0, output_tokens: 0}}});
+  const assistant = (block, stop_reason) => row('assistant', {message: {id: `msg_${randomUUID().replaceAll('-', '')}`, type: 'message', role: 'assistant', model: '<synthetic>', content: [block], stop_reason, stop_sequence: null, usage: {input_tokens: 0, output_tokens: 0}}});
   // Whether a text ends its turn shows only in what follows.
   function* said(ends) { if (waiting !== null) { const text = waiting; waiting = null; yield assistant({type: 'text', text}, ends ? 'end_turn' : 'tool_use'); } }
   for await (const given of lines) {
