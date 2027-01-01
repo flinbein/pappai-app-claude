@@ -25,7 +25,7 @@
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.358",
-    "@flinbein/pappai-agent-kit": "^0.1.18",
+    "@flinbein/pappai-agent-kit": "^0.1.19",
     "@flinbein/pappai-tui": "^0.1.3"
   }
 }
